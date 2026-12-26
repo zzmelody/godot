@@ -462,11 +462,21 @@ void main() {
 		int nx = min(x1 - x0, 5);
 		vec4 wx_span03 = vec4(0.0), wx_lo03 = vec4(0.0), wx_hi03 = vec4(0.0), wx_cen03 = vec4(0.0);
 		float wx_span4 = 0.0, wx_lo4 = 0.0, wx_hi4 = 0.0, wx_cen4 = 0.0;
-		if (nx > 0) { compute_gather_x_weights(x0 + 0, lo.x, hi.x, mid.x, cen_lo.x, cen_hi.x, wx_span03.x, wx_lo03.x, wx_hi03.x, wx_cen03.x); }
-		if (nx > 1) { compute_gather_x_weights(x0 + 1, lo.x, hi.x, mid.x, cen_lo.x, cen_hi.x, wx_span03.y, wx_lo03.y, wx_hi03.y, wx_cen03.y); }
-		if (nx > 2) { compute_gather_x_weights(x0 + 2, lo.x, hi.x, mid.x, cen_lo.x, cen_hi.x, wx_span03.z, wx_lo03.z, wx_hi03.z, wx_cen03.z); }
-		if (nx > 3) { compute_gather_x_weights(x0 + 3, lo.x, hi.x, mid.x, cen_lo.x, cen_hi.x, wx_span03.w, wx_lo03.w, wx_hi03.w, wx_cen03.w); }
-		if (nx > 4) { compute_gather_x_weights(x0 + 4, lo.x, hi.x, mid.x, cen_lo.x, cen_hi.x, wx_span4, wx_lo4, wx_hi4, wx_cen4); }
+		if (nx > 0) {
+			compute_gather_x_weights(x0 + 0, lo.x, hi.x, mid.x, cen_lo.x, cen_hi.x, wx_span03.x, wx_lo03.x, wx_hi03.x, wx_cen03.x);
+		}
+		if (nx > 1) {
+			compute_gather_x_weights(x0 + 1, lo.x, hi.x, mid.x, cen_lo.x, cen_hi.x, wx_span03.y, wx_lo03.y, wx_hi03.y, wx_cen03.y);
+		}
+		if (nx > 2) {
+			compute_gather_x_weights(x0 + 2, lo.x, hi.x, mid.x, cen_lo.x, cen_hi.x, wx_span03.z, wx_lo03.z, wx_hi03.z, wx_cen03.z);
+		}
+		if (nx > 3) {
+			compute_gather_x_weights(x0 + 3, lo.x, hi.x, mid.x, cen_lo.x, cen_hi.x, wx_span03.w, wx_lo03.w, wx_hi03.w, wx_cen03.w);
+		}
+		if (nx > 4) {
+			compute_gather_x_weights(x0 + 4, lo.x, hi.x, mid.x, cen_lo.x, cen_hi.x, wx_span4, wx_lo4, wx_hi4, wx_cen4);
+		}
 		for (int y = y0; y < y1; ++y) {
 			float yf = float(y);
 			float ay = max(lo.y, yf);

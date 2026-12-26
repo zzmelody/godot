@@ -4327,7 +4327,9 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 			}
 
 			uint32_t assigned_level = 0;
+#ifdef DEV_ENABLED
 			uint32_t emitted_count = 0;
+#endif
 			while (!ready_compute.is_empty() || !ready_other.is_empty()) {
 				level_batch.clear();
 				if (!ready_compute.is_empty()) {
@@ -4346,7 +4348,9 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 					commands_sorted[cmd_idx].index = cmd_idx;
 					commands_sorted[cmd_idx].level = assigned_level;
 					commands_sorted[cmd_idx].priority = PriorityTable[recorded_command.type];
+#ifdef DEV_ENABLED
 					emitted_count++;
+#endif
 
 					adjacency_list_index = recorded_command.adjacent_command_list_index;
 					while (adjacency_list_index >= 0) {
