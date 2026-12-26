@@ -1351,7 +1351,26 @@ vec3 encode24(vec3 v) {
 
 #define scene_data scene_data_block.data
 
-void fragment_shader() {
+void main() {
+#ifdef USE_INSTANCE192_OUTPUT
+	if (instance192_discard_face(MATERIAL_FRONT_FACING)) {
+		discard;
+	}
+#elif defined(UBERSHADER)
+	bool front_facing = MATERIAL_FRONT_FACING;
+	if (uc_cull_mode() == POLYGON_CULL_BACK && !front_facing) {
+		discard;
+	} else if (uc_cull_mode() == POLYGON_CULL_FRONT && front_facing) {
+		discard;
+	}
+#endif
+#ifdef MODE_DUAL_PARABOLOID
+
+	if (dp_clip > 0.0) {
+		discard;
+	}
+#endif
+
 	uint instance_index = instance_index_interp;
 
 #ifdef PREMUL_ALPHA_USED
@@ -3289,27 +3308,4 @@ void fragment_shader() {
 	}
 #endif
 #endif
-}
-
-void main() {
-#ifdef USE_INSTANCE192_OUTPUT
-	if (instance192_discard_face(MATERIAL_FRONT_FACING)) {
-		discard;
-	}
-#elif defined(UBERSHADER)
-	bool front_facing = MATERIAL_FRONT_FACING;
-	if (uc_cull_mode() == POLYGON_CULL_BACK && !front_facing) {
-		discard;
-	} else if (uc_cull_mode() == POLYGON_CULL_FRONT && front_facing) {
-		discard;
-	}
-#endif
-#ifdef MODE_DUAL_PARABOLOID
-
-	if (dp_clip > 0.0) {
-		discard;
-	}
-#endif
-
-	fragment_shader();
 }
