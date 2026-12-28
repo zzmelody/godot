@@ -1874,6 +1874,19 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		}
 	}
 
+	// A global Vulkan 1.2 entry point can be present on a 1.1 device whose
+	// dispatch table only implements KHR. Resolve against this device once.
+	device_functions.GetBufferDeviceAddress = nullptr;
+	if (buffer_device_address_support && functions.GetDeviceProcAddr != nullptr) {
+		if (enable_1_2_features) {
+			device_functions.GetBufferDeviceAddress = PFN_vkGetBufferDeviceAddress(functions.GetDeviceProcAddr(vk_device, "vkGetBufferDeviceAddress"));
+		}
+		if (!device_functions.GetBufferDeviceAddress && enabled_device_extension_names.has(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME)) {
+			device_functions.GetBufferDeviceAddress = PFN_vkGetBufferDeviceAddress(functions.GetDeviceProcAddr(vk_device, "vkGetBufferDeviceAddressKHR"));
+		}
+	}
+	buffer_device_address_support = device_functions.GetBufferDeviceAddress != nullptr;
+
 	return OK;
 }
 
@@ -1967,32 +1980,6 @@ Error RenderingDeviceDriverVulkan::_initialize_pipeline_cache() {
 #endif
 
 	return OK;
-}
-
-static PFN_vkGetBufferDeviceAddress _get_buffer_device_address_fn(VkDevice p_device, const RenderingContextDriverVulkan::Functions &p_functions) {
-#ifdef USE_VOLK
-	if (vkGetBufferDeviceAddress != nullptr) {
-		return vkGetBufferDeviceAddress;
-	}
-	if (vkGetBufferDeviceAddressKHR != nullptr) {
-		return vkGetBufferDeviceAddressKHR;
-	}
-	if (p_device != VK_NULL_HANDLE && p_functions.GetDeviceProcAddr != nullptr) {
-		PFN_vkGetBufferDeviceAddress fn = PFN_vkGetBufferDeviceAddress(p_functions.GetDeviceProcAddr(p_device, "vkGetBufferDeviceAddress"));
-		if (fn != nullptr) {
-			return fn;
-		}
-		fn = PFN_vkGetBufferDeviceAddress(p_functions.GetDeviceProcAddr(p_device, "vkGetBufferDeviceAddressKHR"));
-		if (fn != nullptr) {
-			return fn;
-		}
-	}
-	return nullptr;
-#else
-	(void)p_device;
-	(void)p_functions;
-	return vkGetBufferDeviceAddress;
-#endif
 }
 
 namespace {
@@ -5274,7 +5261,7 @@ void RenderingDeviceDriverVulkan::_probe_bda_transfer_capability() {
 	const NativeDrainDiagnostic::EnvironmentValue disable_bda_env_val("ANGE_VFX_DISABLE_VULKAN_BDA");
 	const char *disable_bda_env = disable_bda_env_val.get();
 	const bool disabled_env = (disable_bda_env != nullptr && disable_bda_env[0] == '1' && disable_bda_env[1] == '\0');
-	const PFN_vkGetBufferDeviceAddress get_bda_fn = _get_buffer_device_address_fn(vk_device, context_driver->functions_get());
+	const PFN_vkGetBufferDeviceAddress get_bda_fn = device_functions.GetBufferDeviceAddress;
 	const bool has_get_bda = (get_bda_fn != nullptr);
 	const uint32_t api_ver = physical_device_properties.apiVersion;
 	const bool has_bda_api = (api_ver >= VK_API_VERSION_1_2) || enabled_device_extension_names.has(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
@@ -5301,7 +5288,7 @@ void RenderingDeviceDriverVulkan::_initialize_bda_transfer_pipelines_locked() {
 	const NativeDrainDiagnostic::EnvironmentValue disable_bda_env_val("ANGE_VFX_DISABLE_VULKAN_BDA");
 	const char *disable_bda_env = disable_bda_env_val.get();
 	const bool disabled_env = (disable_bda_env != nullptr && disable_bda_env[0] == '1' && disable_bda_env[1] == '\0');
-	const PFN_vkGetBufferDeviceAddress get_bda_fn = _get_buffer_device_address_fn(vk_device, context_driver->functions_get());
+	const PFN_vkGetBufferDeviceAddress get_bda_fn = device_functions.GetBufferDeviceAddress;
 	const bool has_get_bda = (get_bda_fn != nullptr);
 	const bool has_int64 = (requested_device_features.shaderInt64 == VK_TRUE);
 	const uint32_t api_ver = physical_device_properties.apiVersion;
@@ -5913,7 +5900,7 @@ RDD::BufferID RenderingDeviceDriverVulkan::buffer_create(uint64_t p_size, BitFie
 	create_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
 	create_info.size = p_size;
 	create_info.usage = p_usage & ~BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT;
-	const PFN_vkGetBufferDeviceAddress get_bda_fn = _get_buffer_device_address_fn(vk_device, context_driver->functions_get());
+	const PFN_vkGetBufferDeviceAddress get_bda_fn = device_functions.GetBufferDeviceAddress;
 	const bool has_bda_api = (physical_device_properties.apiVersion >= VK_API_VERSION_1_2) ||
 			enabled_device_extension_names.has(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
 	const bool want_bda = buffer_device_address_support &&
@@ -6216,7 +6203,7 @@ uint64_t RenderingDeviceDriverVulkan::buffer_get_device_address(BufferID p_buffe
 	if (buf_info->device_address != 0) {
 		return buf_info->device_address;
 	}
-	const PFN_vkGetBufferDeviceAddress get_bda_fn = _get_buffer_device_address_fn(vk_device, context_driver->functions_get());
+	const PFN_vkGetBufferDeviceAddress get_bda_fn = device_functions.GetBufferDeviceAddress;
 	ERR_FAIL_NULL_V(get_bda_fn, 0);
 	VkBufferDeviceAddressInfo address_info = {};
 	address_info.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
