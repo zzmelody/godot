@@ -546,6 +546,7 @@ protected:
 
 class RDPipelineRasterizationState : public RefCounted {
 	GDCLASS(RDPipelineRasterizationState, RefCounted)
+	friend class RDProgramPrecompile;
 	friend class RenderingDevice;
 
 	RD::PipelineRasterizationState base;
@@ -581,6 +582,7 @@ protected:
 
 class RDPipelineMultisampleState : public RefCounted {
 	GDCLASS(RDPipelineMultisampleState, RefCounted)
+	friend class RDProgramPrecompile;
 	friend class RenderingDevice;
 
 	RD::PipelineMultisampleState base;
@@ -612,6 +614,7 @@ protected:
 
 class RDPipelineDepthStencilState : public RefCounted {
 	GDCLASS(RDPipelineDepthStencilState, RefCounted)
+	friend class RDProgramPrecompile;
 	friend class RenderingDevice;
 
 	RD::PipelineDepthStencilState base;
@@ -671,6 +674,7 @@ protected:
 
 class RDPipelineColorBlendStateAttachment : public RefCounted {
 	GDCLASS(RDPipelineColorBlendStateAttachment, RefCounted)
+	friend class RDProgramPrecompile;
 	friend class RenderingDevice;
 	RD::PipelineColorBlendState::Attachment base;
 
@@ -716,6 +720,7 @@ protected:
 
 class RDPipelineColorBlendState : public RefCounted {
 	GDCLASS(RDPipelineColorBlendState, RefCounted)
+	friend class RDProgramPrecompile;
 	friend class RenderingDevice;
 	RD::PipelineColorBlendState base;
 

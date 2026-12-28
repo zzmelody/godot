@@ -703,6 +703,10 @@ public:
 	virtual Variant shader_get_parameter_default(RID p_shader, const StringName &p_param) const override;
 	void shader_set_data_request_function(ShaderType p_shader_type, ShaderDataRequestFunction p_function);
 	ShaderData *shader_get_data(RID p_shader) const;
+	_FORCE_INLINE_ ShaderData *shader_get_data(RID p_shader, ShaderType p_type) const {
+		const Shader *shader = shader_owner.get_or_null(p_shader);
+		return shader && shader->type == p_type ? shader->data : nullptr;
+	}
 
 	virtual RenderingServerTypes::ShaderNativeSourceCode shader_get_native_source_code(RID p_shader) const override;
 	virtual void shader_embedded_set_lock() override;

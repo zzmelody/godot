@@ -36,7 +36,9 @@
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/particles_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
+#include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_device.h"
+#include "servers/rendering/rendering_method.h"
 #include "servers/rendering/rendering_server_default.h"
 #include "servers/rendering/storage/ltc_lut.gen.h"
 #include "servers/rendering/storage/utilities.h"
@@ -723,6 +725,85 @@ bool RenderAngeUnified::_water_has_local_lights(const GeometryInstanceSurfaceDat
 	return false;
 }
 
+// Shared by specialized draws and prewarm. Keep framebuffer, pass, shader
+// selection and the reduced G-buffer feature set identical on both paths.
+static _FORCE_INLINE_ void _specialize_gbuffer(SceneShaderAngeUnified::ShaderSpecialization &r_spec) {
+	// G-buffer shading reads only decal, roughness, fog, luminance and
+	// instance settings. Emission (including decals) needs fog alpha
+	// only. Unshaded surfaces also consume the sun-scattered RGB.
+	r_spec.use_light_projector = false;
+	r_spec.use_light_soft_shadows = false;
+	r_spec.use_directional_soft_shadows = false;
+	r_spec.projector_use_mipmaps = false;
+	r_spec.use_lightmap_bicubic_filter = false;
+	r_spec.use_material_debanding = false;
+	r_spec.scene_use_ambient_cubemap = false;
+	r_spec.scene_use_reflection_cubemap = false;
+	r_spec.soft_shadow_samples = 0;
+	r_spec.penumbra_shadow_samples = 0;
+	r_spec.packed_1 = 0;
+}
+
+static _FORCE_INLINE_ uint32_t _spatial_view_features(uint32_t p_features, bool p_gbuffer, bool p_opaque_forward) {
+	if (p_gbuffer) {
+		constexpr uint32_t kGBufferMask = SceneShaderAngeUnified::FWD_CAMERA_WATER |
+				SceneShaderAngeUnified::FWD_NATIVE_HEIGHT_FOG |
+				SceneShaderAngeUnified::FWD_AERIAL_PERSPECTIVE |
+				SceneShaderAngeUnified::FWD_SKY_CAPTURE_BLEND |
+				SceneShaderAngeUnified::FWD_WATER_WET;
+		return p_features & kGBufferMask;
+	}
+	const uint32_t kNonWaterMask = SceneShaderAngeUnified::FWD_CAMERA_WATER |
+			SceneShaderAngeUnified::FWD_CAPSULE_AO |
+			SceneShaderAngeUnified::FWD_WORLD_GI |
+			SceneShaderAngeUnified::FWD_VOXEL_LOBE_C0 |
+			SceneShaderAngeUnified::FWD_SCREEN_GI |
+			SceneShaderAngeUnified::FWD_WORLD_REFLECTIONS |
+			SceneShaderAngeUnified::FWD_SDSM_ACTIVE |
+			SceneShaderAngeUnified::FWD_NO_DEBUG_DISABLED |
+			SceneShaderAngeUnified::FWD_PROBE_VOXEL_FALLBACK |
+			SceneShaderAngeUnified::FWD_NATIVE_HEIGHT_FOG |
+			SceneShaderAngeUnified::FWD_AERIAL_PERSPECTIVE |
+			SceneShaderAngeUnified::FWD_SKY_CAPTURE_BLEND |
+			(p_opaque_forward ? (SceneShaderAngeUnified::FWD_WATER_RECEIVER | SceneShaderAngeUnified::FWD_WATER_WAVE_FIELD | SceneShaderAngeUnified::FWD_WATER_CAUSTIC_CHROMA) : 0u);
+	return p_features & kNonWaterMask;
+}
+
+static _FORCE_INLINE_ SceneShaderAngeUnified::ShaderVersion _spatial_shader_version(bool p_gbuffer, bool p_multiview, bool p_defer_fog, bool p_lightmap, bool p_reactive) {
+	if (p_gbuffer) {
+		if (p_defer_fog) {
+			return p_multiview ? SceneShaderAngeUnified::SHADER_VERSION_GBUFFER_DEFER_FOG_MULTIVIEW : SceneShaderAngeUnified::SHADER_VERSION_GBUFFER_DEFER_FOG;
+		} else {
+			return p_multiview ? SceneShaderAngeUnified::SHADER_VERSION_GBUFFER_PASS_MULTIVIEW : SceneShaderAngeUnified::SHADER_VERSION_GBUFFER_PASS;
+		}
+	}
+	if (p_reactive) {
+		return p_multiview ? (p_lightmap ? SceneShaderAngeUnified::SHADER_VERSION_REACTIVE_LIGHTMAP_MULTIVIEW : SceneShaderAngeUnified::SHADER_VERSION_REACTIVE_MULTIVIEW) : (p_lightmap ? SceneShaderAngeUnified::SHADER_VERSION_REACTIVE_LIGHTMAP : SceneShaderAngeUnified::SHADER_VERSION_REACTIVE);
+	}
+	if (p_defer_fog) {
+		if (p_lightmap) {
+			return p_multiview ? SceneShaderAngeUnified::SHADER_VERSION_LIGHTMAP_FOG_MASK_MULTIVIEW : SceneShaderAngeUnified::SHADER_VERSION_LIGHTMAP_FOG_MASK;
+		} else {
+			return p_multiview ? SceneShaderAngeUnified::SHADER_VERSION_COLOR_FOG_MASK_MULTIVIEW : SceneShaderAngeUnified::SHADER_VERSION_COLOR_FOG_MASK;
+		}
+	} else if (p_lightmap) {
+		return p_multiview ? SceneShaderAngeUnified::SHADER_VERSION_LIGHTMAP_COLOR_PASS_MULTIVIEW : SceneShaderAngeUnified::SHADER_VERSION_LIGHTMAP_COLOR_PASS;
+	} else {
+		return p_multiview ? SceneShaderAngeUnified::SHADER_VERSION_COLOR_PASS_MULTIVIEW : SceneShaderAngeUnified::SHADER_VERSION_COLOR_PASS;
+	}
+}
+
+static _FORCE_INLINE_ void _set_spatial_target(SceneShaderAngeUnified::ShaderData::PipelineKey &r_key, RD::FramebufferFormatID p_format, uint32_t p_subpass, bool p_wireframe, bool p_indexed144) {
+	r_key.framebuffer_format_id = p_format;
+	r_key.wireframe = p_wireframe;
+	r_key.render_pass = p_subpass;
+	r_key.ubershader = 0;
+	r_key.indexed144 = p_indexed144;
+	r_key.instance192 = false;
+	r_key.instance64 = false;
+	r_key.half_res_add_zero_alpha = false;
+}
+
 template <RenderAngeUnified::PassMode p_pass_mode>
 void RenderAngeUnified::_render_list_template(RenderingDevice::DrawListID p_draw_list, RenderingDevice::FramebufferFormatID p_framebuffer_format, RenderListParameters *p_params, uint32_t p_from_element, uint32_t p_to_element) {
 	RD *rd = RD::get_singleton();
@@ -827,20 +908,7 @@ void RenderAngeUnified::_render_list_template(RenderingDevice::DrawListID p_draw
 				const bool allow_decals = !(inst->data && inst->data->base_type == RSE::INSTANCE_PARTICLES);
 				pipeline_specialization.decals = allow_decals && ((inst->decals_count > 0) || (element_info.has_decals != 0));
 			} else if constexpr (p_pass_mode == PASS_MODE_GBUFFER) {
-				// G-buffer shading reads only decal, roughness, fog, luminance and
-				// instance settings. Emission (including decals) needs fog alpha
-				// only. Unshaded surfaces also consume the sun-scattered RGB.
-				pipeline_specialization.use_light_projector = false;
-				pipeline_specialization.use_light_soft_shadows = false;
-				pipeline_specialization.use_directional_soft_shadows = false;
-				pipeline_specialization.projector_use_mipmaps = false;
-				pipeline_specialization.use_lightmap_bicubic_filter = false;
-				pipeline_specialization.use_material_debanding = false;
-				pipeline_specialization.scene_use_ambient_cubemap = false;
-				pipeline_specialization.scene_use_reflection_cubemap = false;
-				pipeline_specialization.soft_shadow_samples = 0;
-				pipeline_specialization.penumbra_shadow_samples = 0;
-				pipeline_specialization.packed_1 = 0;
+				_specialize_gbuffer(pipeline_specialization);
 				const bool allow_decals = !(inst->data && inst->data->base_type == RSE::INSTANCE_PARTICLES);
 				pipeline_specialization.decals = allow_decals && ((inst->decals_count > 0) || (element_info.has_decals != 0));
 			} else {
@@ -981,12 +1049,7 @@ void RenderAngeUnified::_render_list_template(RenderingDevice::DrawListID p_draw
 		pipeline_key.primitive_type = surf->primitive;
 		uint32_t draw_forward_features = 0u;
 		if constexpr (p_pass_mode == PASS_MODE_GBUFFER) {
-			constexpr uint32_t kGBufferMask = SceneShaderAngeUnified::FWD_CAMERA_WATER |
-					SceneShaderAngeUnified::FWD_NATIVE_HEIGHT_FOG |
-					SceneShaderAngeUnified::FWD_AERIAL_PERSPECTIVE |
-					SceneShaderAngeUnified::FWD_SKY_CAPTURE_BLEND |
-					SceneShaderAngeUnified::FWD_WATER_WET;
-			draw_forward_features = p_params->forward_features & kGBufferMask;
+			draw_forward_features = _spatial_view_features(p_params->forward_features, true, false);
 		} else if constexpr (p_pass_mode == PASS_MODE_COLOR || p_pass_mode == PASS_MODE_COLOR_TRANSPARENT || p_pass_mode == PASS_MODE_SEPARATE_TRANSLUCENCY) {
 			if (p_params->water_prepass_version == SceneShaderAngeUnified::SHADER_VERSION_MAX && !p_params->water_underside) {
 				if (shader->single_layer_water) {
@@ -1013,20 +1076,7 @@ void RenderAngeUnified::_render_list_template(RenderingDevice::DrawListID p_draw
 						}
 					}
 				} else {
-					constexpr uint32_t kNonWaterMask = SceneShaderAngeUnified::FWD_CAMERA_WATER |
-							SceneShaderAngeUnified::FWD_CAPSULE_AO |
-							SceneShaderAngeUnified::FWD_WORLD_GI |
-							SceneShaderAngeUnified::FWD_VOXEL_LOBE_C0 |
-							SceneShaderAngeUnified::FWD_SCREEN_GI |
-							SceneShaderAngeUnified::FWD_WORLD_REFLECTIONS |
-							SceneShaderAngeUnified::FWD_SDSM_ACTIVE |
-							SceneShaderAngeUnified::FWD_NO_DEBUG_DISABLED |
-							SceneShaderAngeUnified::FWD_PROBE_VOXEL_FALLBACK |
-							SceneShaderAngeUnified::FWD_NATIVE_HEIGHT_FOG |
-							SceneShaderAngeUnified::FWD_AERIAL_PERSPECTIVE |
-							SceneShaderAngeUnified::FWD_SKY_CAPTURE_BLEND |
-							(p_pass_mode == PASS_MODE_COLOR ? (SceneShaderAngeUnified::FWD_WATER_RECEIVER | SceneShaderAngeUnified::FWD_WATER_WAVE_FIELD | SceneShaderAngeUnified::FWD_WATER_CAUSTIC_CHROMA) : 0u);
-					draw_forward_features = p_params->forward_features & kNonWaterMask;
+					draw_forward_features = _spatial_view_features(p_params->forward_features, false, p_pass_mode == PASS_MODE_COLOR);
 				}
 				if (pipeline_specialization.omni_lights || pipeline_specialization.spot_lights) {
 					draw_forward_features |= p_params->forward_features & SceneShaderAngeUnified::FWD_PUNCTUAL_SHADOWS;
@@ -1044,11 +1094,7 @@ void RenderAngeUnified::_render_list_template(RenderingDevice::DrawListID p_draw
 				if (shader->unshaded && !p_params->defer_opaque_fog && pipeline_specialization.use_fog_sun_scatter) {
 					pipeline_specialization.directional_lights = p_params->base_specialization.directional_lights;
 				}
-				if (p_params->defer_opaque_fog) {
-					pipeline_key.version = p_params->view_count > 1 ? SceneShaderAngeUnified::SHADER_VERSION_GBUFFER_DEFER_FOG_MULTIVIEW : SceneShaderAngeUnified::SHADER_VERSION_GBUFFER_DEFER_FOG;
-				} else {
-					pipeline_key.version = p_params->view_count > 1 ? SceneShaderAngeUnified::SHADER_VERSION_GBUFFER_PASS_MULTIVIEW : SceneShaderAngeUnified::SHADER_VERSION_GBUFFER_PASS;
-				}
+				pipeline_key.version = _spatial_shader_version(true, p_params->view_count > 1, p_params->defer_opaque_fog, false, false);
 			} break;
 			case PASS_MODE_COLOR:
 			case PASS_MODE_COLOR_TRANSPARENT: {
@@ -1060,23 +1106,15 @@ void RenderAngeUnified::_render_list_template(RenderingDevice::DrawListID p_draw
 					pipeline_key.version = shader->water_subpass_version(element_info.uses_lightmap, p_params->water_subpass_early_z);
 				} else if (p_params->water_early_z && shader->water_early_z) {
 					pipeline_key.version = element_info.uses_lightmap ? SceneShaderAngeUnified::SHADER_VERSION_LIGHTMAP_WATER_EARLY_Z : SceneShaderAngeUnified::SHADER_VERSION_WATER_EARLY_Z;
-				} else if (p_params->defer_opaque_fog) {
-					if (element_info.uses_lightmap) {
-						pipeline_key.version = p_params->view_count > 1 ? SceneShaderAngeUnified::SHADER_VERSION_LIGHTMAP_FOG_MASK_MULTIVIEW : SceneShaderAngeUnified::SHADER_VERSION_LIGHTMAP_FOG_MASK;
-					} else {
-						pipeline_key.version = p_params->view_count > 1 ? SceneShaderAngeUnified::SHADER_VERSION_COLOR_FOG_MASK_MULTIVIEW : SceneShaderAngeUnified::SHADER_VERSION_COLOR_FOG_MASK;
-					}
-				} else if (element_info.uses_lightmap) {
-					pipeline_key.version = p_params->view_count > 1 ? SceneShaderAngeUnified::SHADER_VERSION_LIGHTMAP_COLOR_PASS_MULTIVIEW : SceneShaderAngeUnified::SHADER_VERSION_LIGHTMAP_COLOR_PASS;
 				} else {
-					pipeline_key.version = p_params->view_count > 1 ? SceneShaderAngeUnified::SHADER_VERSION_COLOR_PASS_MULTIVIEW : SceneShaderAngeUnified::SHADER_VERSION_COLOR_PASS;
+					pipeline_key.version = _spatial_shader_version(false, p_params->view_count > 1, p_params->defer_opaque_fog, element_info.uses_lightmap, false);
 				}
 				if (p_params->write_reactive && p_params->water_underside) {
 					pipeline_key.version = SceneShaderAngeUnified::SHADER_VERSION_WATER_UNDERSIDE_REACTIVE;
 				} else if (p_params->write_reactive && p_params->water_early_z && shader->water_early_z) {
 					pipeline_key.version = element_info.uses_lightmap ? SceneShaderAngeUnified::SHADER_VERSION_LIGHTMAP_WATER_EARLY_Z_REACTIVE : SceneShaderAngeUnified::SHADER_VERSION_WATER_EARLY_Z_REACTIVE;
 				} else if (p_params->write_reactive) {
-					pipeline_key.version = p_params->view_count > 1 ? (element_info.uses_lightmap ? SceneShaderAngeUnified::SHADER_VERSION_REACTIVE_LIGHTMAP_MULTIVIEW : SceneShaderAngeUnified::SHADER_VERSION_REACTIVE_MULTIVIEW) : (element_info.uses_lightmap ? SceneShaderAngeUnified::SHADER_VERSION_REACTIVE_LIGHTMAP : SceneShaderAngeUnified::SHADER_VERSION_REACTIVE);
+					pipeline_key.version = _spatial_shader_version(false, p_params->view_count > 1, false, element_info.uses_lightmap, true);
 				}
 			} break;
 			case PASS_MODE_SEPARATE_TRANSLUCENCY: {
@@ -1108,14 +1146,7 @@ void RenderAngeUnified::_render_list_template(RenderingDevice::DrawListID p_draw
 			} break;
 		}
 
-		pipeline_key.framebuffer_format_id = p_framebuffer_format;
-		pipeline_key.wireframe = p_params->force_wireframe;
-		pipeline_key.render_pass = p_params->subpass;
-		pipeline_key.ubershader = 0;
-		pipeline_key.indexed144 = mesh_storage->mesh_surface_is_external(mesh_surface);
-		pipeline_key.instance192 = false;
-		pipeline_key.instance64 = false;
-		pipeline_key.half_res_add_zero_alpha = false;
+		_set_spatial_target(pipeline_key, p_framebuffer_format, p_params->subpass, p_params->force_wireframe, mesh_storage->mesh_surface_is_external(mesh_surface));
 
 		const bool emulate_point_size = shader->uses_point_size && scene_shader.emulate_point_size;
 		const RD::PolygonCullMode cull_mode = shader->get_cull_mode_from_cull_variant(cull_variant);
@@ -1951,6 +1982,196 @@ static RD::FramebufferFormatID _get_ange_single_forward_fb_format_for_pipeline(R
 	passes.push_back(pass);
 
 	return RD::get_singleton()->framebuffer_format_create_multipass(attachments, passes, p_view_count);
+}
+
+Error RenderAngeUnified::_spatial_prewarm_request(const Dictionary &p_request, bool &r_shader_ready, bool &r_pipeline_ready, bool &r_observed_layout) {
+	using ShaderData = SceneShaderAngeUnified::ShaderData;
+	using MaterialStorage = RendererRD::MaterialStorage;
+	MaterialStorage *materials = MaterialStorage::get_singleton();
+	RendererRD::MeshStorage *meshes = RendererRD::MeshStorage::get_singleton();
+
+	// Refuse object-to-RID coercion on the rendering thread.
+	for (const StringName &field : { SNAME("material"), SNAME("shader"), SNAME("mesh"), SNAME("viewport") }) {
+		const Variant *value = p_request.getptr(field);
+		if (value && value->get_type() != Variant::RID) {
+			return ERR_INVALID_PARAMETER;
+		}
+	}
+	if (const Variant *index = p_request.getptr(SNAME("surface")); index && index->get_type() != Variant::INT) {
+		return ERR_INVALID_PARAMETER;
+	}
+
+	// Re-resolve on every poll. A material can change shader and a shader may
+	// keep its version RID across edits. set_code() invalidates native_features_version
+	// before parsing and clears the PSO map before installing the new code.
+	const RID material = p_request.get(SNAME("material"), RID());
+	ShaderData *shader = nullptr;
+	bool after_dof = false;
+	if (material.is_valid()) {
+		auto *data = static_cast<SceneShaderAngeUnified::MaterialData *>(materials->material_get_data(material, MaterialStorage::SHADER_TYPE_3D));
+		if (data) {
+			shader = data->shader_data;
+			after_dof = data->postfx_translucency_stage == 2 && shader && !shader->uses_screen_texture &&
+					shader->blend_mode != ShaderData::BLEND_MODE_MUL && shader->blend_mode != ShaderData::BLEND_MODE_SUB;
+		}
+	} else {
+		const RID shader_rid = p_request.get(SNAME("shader"), RID());
+		if (shader_rid.is_valid()) {
+			shader = static_cast<ShaderData *>(materials->shader_get_data(shader_rid, MaterialStorage::SHADER_TYPE_3D));
+		}
+	}
+	if (!shader || shader->version.is_null() || shader->native_features_version != shader->version) {
+		return ERR_INVALID_DATA;
+	}
+
+	const RID mesh = p_request.get(SNAME("mesh"), RID());
+	void *surface = nullptr;
+	if (mesh.is_valid()) {
+		const int64_t index = p_request.get(SNAME("surface"), 0);
+		if (!meshes->owns_mesh(mesh) || index < 0 || index >= meshes->mesh_get_surface_count(mesh)) {
+			return ERR_INVALID_PARAMETER;
+		}
+		surface = meshes->mesh_get_surface(mesh, uint32_t(index));
+		if (!surface || meshes->mesh_surface_is_external(surface)) {
+			return ERR_UNAVAILABLE; // External particle layouts have a separate preparation path.
+		}
+	}
+
+	const RID viewport_rid = p_request.get(SNAME("viewport"), RID());
+	const RendererViewport::Viewport *viewport = nullptr;
+	Ref<RenderSceneBuffersRD> rb;
+	SpatialView view;
+	if (viewport_rid.is_valid()) {
+		viewport = RSG::viewport->viewport_owner.get_or_null(viewport_rid);
+		if (!viewport) {
+			return ERR_INVALID_PARAMETER;
+		}
+		rb = viewport->render_buffers;
+		if (rb.is_valid() && rb->has_custom_data(RB_SCOPE_ANGE_UNIFIED)) {
+			Ref<RenderBufferDataAngeUnified> data = rb->get_custom_data(RB_SCOPE_ANGE_UNIFIED);
+			if (data.is_valid() && data->spatial_view.scenario == viewport->scenario) {
+				view = data->spatial_view;
+			}
+		}
+	}
+
+	const RSE::ViewportMSAA msaa = rb.is_valid() ? rb->get_msaa_3d() : (viewport ? viewport->msaa_3d : RSE::VIEWPORT_MSAA_DISABLED);
+	const uint32_t views = rb.is_valid() ? rb->get_view_count() : (viewport ? viewport->view_count : 1u);
+	const bool alpha = after_dof || shader->uses_alpha_pass();
+	const bool gbuffer = !alpha && msaa == RSE::VIEWPORT_MSAA_DISABLED && !shader->requires_forward_pass() && !(view.defer_fog && shader->uses_inline_fog);
+	SpatialPassLayout layout = gbuffer ? view.gbuffer : (alpha ? view.alpha : view.forward);
+	const bool observed = layout.format != RD::INVALID_FORMAT_ID;
+	const bool defer_fog = observed && !alpha && view.defer_fog;
+	const auto version = after_dof
+			? (views > 1 ? SceneShaderAngeUnified::SHADER_VERSION_SEPARATE_TRANSLUCENCY_MULTIVIEW : SceneShaderAngeUnified::SHADER_VERSION_SEPARATE_TRANSLUCENCY)
+			: _spatial_shader_version(gbuffer, views > 1, defer_fog, false, layout.reactive);
+
+	// is_valid(), get_shader_variant() and get_vertex_input_mask() can join a
+	// running worker. Only harvest finished groups and read the validated RID.
+	shader->kick_shader_variant(version, false);
+	shader->poll_completed_shader_groups();
+	RID native_shader;
+	uint64_t input_mask = 0;
+	const Error status = shader->get_native_shader_if_ready(version, false, false, false, native_shader, input_mask);
+	if (status != OK) {
+		return status;
+	}
+	r_shader_ready = true;
+	if (!surface || shader->single_layer_water || after_dof || (!observed && !gbuffer)) {
+		// Forward PSOs need the directional light count and cascade bits.
+		// The defaults cannot match even a zero-light view. Leave the
+		// target-dependent specialization to the regular draw path.
+		return OK;
+	}
+
+	if (!observed) {
+		// No draw has selected this pass yet. Predict a single baseline layout,
+		// never allocate a framebuffer or render a probe to discover one.
+		const RD::DataFormat color = rb.is_valid() ? rb->get_base_data_format() : _render_buffers_get_preferred_color_format();
+		layout.format = _get_ange_main_multipass_fb_format_for_pipeline(color, views);
+		layout.subpass = 0;
+		RID environment;
+		if (viewport && viewport->scenario.is_valid() && RSG::scene->is_scenario(viewport->scenario)) {
+			environment = RSG::scene->scenario_get_environment(viewport->scenario);
+		}
+		view.specialization = scene_shader.default_specialization;
+		_set_spatial_fog_specialization(view.specialization, environment);
+		view.specialization.scene_roughness_limiter_enabled = screen_space_roughness_limiter_is_active();
+		view.specialization.luminance_multiplier = rb.is_valid() ? rb->get_luminance_multiplier() : 1.0f;
+		view.features = SceneShaderAngeUnified::FWD_NO_DEBUG_DISABLED;
+	}
+	if (layout.format == RD::INVALID_FORMAT_ID) {
+		return ERR_UNAVAILABLE;
+	}
+
+	ShaderData::PipelineKey key = {};
+	_set_spatial_target(key, layout.format, layout.subpass, viewport && viewport->debug_draw == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, false);
+	key.version = version;
+	key.primitive_type = meshes->mesh_surface_get_primitive(surface);
+	const bool mirrored = bool(p_request.get(SNAME("mirrored"), false)) != view.reverse_cull;
+	key.cull_mode = shader->get_cull_mode_from_cull_variant(mirrored ? ShaderData::CULL_VARIANT_REVERSED : ShaderData::CULL_VARIANT_NORMAL);
+	key.forward_features = _spatial_view_features(view.features, gbuffer, !alpha);
+	if (key.forward_features & SceneShaderAngeUnified::FWD_CAMERA_WATER) {
+		key.forward_features |= view.features & SceneShaderAngeUnified::FWD_WATER_SHAFTS_PRECOMPUTED;
+	}
+
+	// Light/probe/decal pairings are established by culling. Prewarm the
+	// unpaired surface only, leaving other specializations to normal draws.
+	auto &spec = key.shader_specialization;
+	spec = view.specialization;
+	if (gbuffer) {
+		_specialize_gbuffer(spec);
+		if (shader->unshaded && !defer_fog && spec.use_fog_sun_scatter) {
+			spec.directional_lights = view.specialization.directional_lights;
+		}
+	}
+	spec.multimesh = bool(p_request.get(SNAME("multimesh"), false));
+	spec.multimesh_format_2d = spec.multimesh && bool(p_request.get(SNAME("multimesh_2d"), false));
+	spec.multimesh_has_color = spec.multimesh && bool(p_request.get(SNAME("multimesh_color"), false));
+	spec.multimesh_has_custom_data = spec.multimesh && bool(p_request.get(SNAME("multimesh_custom_data"), false));
+	const bool instanced = !spec.multimesh && meshes->mesh_needs_instance(mesh, bool(p_request.get(SNAME("skinned"), false)));
+	key.vertex_format_id = meshes->mesh_surface_get_vertex_format(surface, input_mask, instanced, false, shader->uses_point_size && scene_shader.emulate_point_size);
+	if (key.vertex_format_id == RD::INVALID_FORMAT_ID || key.vertex_format_id == 0) {
+		return ERR_INVALID_DATA;
+	}
+	const Error pipeline = shader->pipeline_hash_map.request_pipeline(key, RSE::PIPELINE_SOURCE_SURFACE);
+	r_pipeline_ready = pipeline == OK;
+	r_observed_layout = observed;
+	return pipeline;
+}
+
+Dictionary RenderAngeUnified::spatial_prewarm_step(const Array &p_requests) {
+	RD *rd = RD::get_singleton();
+	const bool authorized = rd && rd->native_immutable_is_render_thread() && get_singleton() == this;
+	int ready = 0;
+	int pending = 0;
+	int shader_ready = 0;
+	int pipeline_ready = 0;
+	int observed_layout = 0;
+	for (const Variant &request : p_requests) {
+		if (!authorized || request.get_type() != Variant::DICTIONARY) {
+			continue;
+		}
+		bool has_shader = false;
+		bool has_pipeline = false;
+		bool observed = false;
+		const Error result = _spatial_prewarm_request(request, has_shader, has_pipeline, observed);
+		ready += result == OK;
+		pending += result == ERR_BUSY;
+		shader_ready += has_shader;
+		pipeline_ready += has_pipeline;
+		observed_layout += has_pipeline && observed;
+	}
+	Dictionary result;
+	result["total"] = p_requests.size();
+	result["ready"] = ready;
+	result["pending"] = pending;
+	result["failed"] = p_requests.size() - ready - pending;
+	result["shader_ready"] = shader_ready;
+	result["pipeline_ready"] = pipeline_ready;
+	result["observed_layout"] = observed_layout;
+	result["predicted_layout"] = pipeline_ready - observed_layout;
+	return result;
 }
 
 static RD::FramebufferFormatID _get_ange_reflection_probe_fb_format(bool p_storage) {

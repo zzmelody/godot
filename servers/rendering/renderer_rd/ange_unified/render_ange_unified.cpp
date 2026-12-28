@@ -1263,6 +1263,22 @@ static void dispatch_air_jobs(const HalfResAirJob (&jobs)[3]) {
 	rd->compute_list_end();
 }
 
+void RenderAngeUnified::_set_spatial_fog_specialization(SceneShaderAngeUnified::ShaderSpecialization &r_spec, RID p_environment) const {
+	if (!is_environment(p_environment) || !environment_get_fog_enabled(p_environment)) {
+		r_spec.disable_fog = true;
+		r_spec.use_fog_aerial_perspective = false;
+		r_spec.use_fog_sun_scatter = false;
+		r_spec.use_fog_height_density = false;
+		r_spec.use_depth_fog = false;
+	} else {
+		r_spec.disable_fog = false;
+		r_spec.use_fog_aerial_perspective = environment_get_fog_aerial_perspective(p_environment) > 0.0;
+		r_spec.use_fog_sun_scatter = environment_get_fog_sun_scatter(p_environment) > 0.001;
+		r_spec.use_fog_height_density = std::abs(environment_get_fog_height_density(p_environment)) >= 0.0001;
+		r_spec.use_depth_fog = environment_get_fog_mode(p_environment) == RSE::EnvironmentFogMode::ENV_FOG_MODE_DEPTH;
+	}
+}
+
 void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
 	struct ActiveRenderDataReset {
 		const RenderDataRD *&slot;
@@ -1806,19 +1822,7 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 		base_specialization.at_most_two_shadow_cascades = light_storage->directional_shadows_use_at_most_two_cascades(p_render_data->directional_light_count);
 		base_specialization.directional_light_blend_splits = light_storage->get_directional_light_blend_splits(p_render_data->directional_light_count);
 
-		if (!is_environment(p_render_data->environment) || !environment_get_fog_enabled(p_render_data->environment)) {
-			base_specialization.disable_fog = true;
-			base_specialization.use_fog_aerial_perspective = false;
-			base_specialization.use_fog_sun_scatter = false;
-			base_specialization.use_fog_height_density = false;
-			base_specialization.use_depth_fog = false;
-		} else {
-			base_specialization.disable_fog = false;
-			base_specialization.use_fog_aerial_perspective = environment_get_fog_aerial_perspective(p_render_data->environment) > 0.0;
-			base_specialization.use_fog_sun_scatter = environment_get_fog_sun_scatter(p_render_data->environment) > 0.001;
-			base_specialization.use_fog_height_density = std::abs(environment_get_fog_height_density(p_render_data->environment)) >= 0.0001;
-			base_specialization.use_depth_fog = environment_get_fog_mode(p_render_data->environment) == RSE::EnvironmentFogMode::ENV_FOG_MODE_DEPTH;
-		}
+		_set_spatial_fog_specialization(base_specialization, p_render_data->environment);
 
 		base_specialization.scene_use_ambient_cubemap = use_ambient_cubemap;
 		base_specialization.scene_use_reflection_cubemap = quality.sky_reflections && use_reflection_cubemap;
@@ -2328,6 +2332,17 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 	if (!is_reflection_probe) {
 		RENDER_TIMESTAMP("Unified: GBuffer+TileLight");
 	}
+	// Retain only the most recent main-view layout, including the actual
+	// split/merged subpass choices. Auxiliary viewports have their own buffers.
+	SpatialView *spatial_view = !is_reflection_probe && rb_data.is_valid() ? &rb_data->spatial_view : nullptr;
+	if (spatial_view) {
+		*spatial_view = {};
+		spatial_view->scenario = src_scenario;
+		spatial_view->specialization = base_specialization;
+		spatial_view->features = base_forward_features;
+		spatial_view->reverse_cull = reverse_cull;
+		spatial_view->defer_fog = defer_fog;
+	}
 	if (is_reflection_probe || use_msaa) {
 		// Reflection captures and MSAA viewports use Forward shading.
 		RID fb = is_reflection_probe ? reflection_fb : (defer_fog ? mobile_fog.get_framebuffer(rb, resolve_depth) : rb_data->get_single_forward_fb(resolve_depth));
@@ -2349,6 +2364,12 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 			clear_flags |= RD::DRAW_CLEAR_COLOR_1;
 		}
 		RD::FramebufferFormatID fb_fmt = RD::get_singleton()->framebuffer_get_format(fb);
+		if (spatial_view) {
+			spatial_view->forward = { fb_fmt };
+			if (!separate_transparents) {
+				spatial_view->alpha = { fb_fmt, defer_fog ? 1u : 0u };
+			}
+		}
 		if (!is_reflection_probe && p_render_data->scene_data->view_count == 1 && rb.is_valid() && !_is_auxiliary_warmup_viewport_size(rb->get_internal_size())) {
 			last_external_opaque_fb_format = fb_fmt;
 			last_external_opaque_subpass = 0u;
@@ -2434,6 +2455,17 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 		uint32_t mp_forward_subpass = 0u;
 		RID main_fb = rb_data->get_main_multipass_fb(tile_target, use_flora_tile_vis, flora_desktop_compute, flora_has_velocity, fused_water_layout, fog_subpass_mode, &mp_forward_subpass);
 		RD::FramebufferFormatID main_fb_fmt = RD::get_singleton()->framebuffer_get_format(main_fb);
+		if (spatial_view) {
+			spatial_view->gbuffer = { main_fb_fmt };
+			if (!flora_desktop_compute) {
+				if (!defer_fog) {
+					spatial_view->forward = { main_fb_fmt, mp_forward_subpass };
+				}
+				if (!separate_transparents) {
+					spatial_view->alpha = { main_fb_fmt, mp_forward_subpass };
+				}
+			}
+		}
 		if (!flora_desktop_compute) {
 			if (!is_reflection_probe && p_render_data->scene_data->view_count == 1 && rb.is_valid() && !_is_auxiliary_warmup_viewport_size(rb->get_internal_size())) {
 				if (!defer_fog) {
@@ -3035,6 +3067,14 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 			if ((!defer_fog && !render_list[RENDER_LIST_CUSTOM_FORWARD].elements.is_empty()) || draw_sky || draw_sky_fog_only || (!separate_transparents && has_alpha)) {
 				RID post_fb = rb_data->get_single_forward_fb(false);
 				RD::FramebufferFormatID post_fmt = RD::get_singleton()->framebuffer_get_format(post_fb);
+				if (spatial_view) {
+					if (!defer_fog) {
+						spatial_view->forward = { post_fmt };
+					}
+					if (!separate_transparents) {
+						spatial_view->alpha = { post_fmt };
+					}
+				}
 				if (!is_reflection_probe && p_render_data->scene_data->view_count == 1 && rb.is_valid() && !_is_auxiliary_warmup_viewport_size(rb->get_internal_size())) {
 					if (!defer_fog) {
 						last_external_opaque_fb_format = post_fmt;
@@ -3153,6 +3193,9 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 		} else {
 			RID fb = FramebufferCacheRD::get_singleton()->get_cache_multiview(rb->get_view_count(), rb->get_internal_texture(), rb->get_depth_texture(), mask);
 			RD::FramebufferFormatID fmt = RD::get_singleton()->framebuffer_get_format(fb);
+			if (spatial_view) {
+				spatial_view->forward = { fmt };
+			}
 			if (!is_reflection_probe && p_render_data->scene_data->view_count == 1 && rb.is_valid() && !_is_auxiliary_warmup_viewport_size(rb->get_internal_size())) {
 				last_external_opaque_fb_format = fmt;
 				last_external_opaque_subpass = 0u;
@@ -3436,6 +3479,9 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 			RENDER_TIMESTAMP("Unified: Transparents+Reactive");
 			RID fb = using_engine_taau ? RendererRD::MobileTAAU::reactive_framebuffer(rb, resolve_depth) : rb_data->get_single_forward_fb(resolve_depth);
 			RD::FramebufferFormatID fb_fmt = RD::get_singleton()->framebuffer_get_format(fb);
+			if (spatial_view) {
+				spatial_view->alpha = { fb_fmt, 0u, using_engine_taau };
+			}
 			if (!is_reflection_probe && p_render_data->scene_data->view_count == 1 && rb.is_valid() && !_is_auxiliary_warmup_viewport_size(rb->get_internal_size())) {
 				if (using_engine_taau) {
 					last_external_reactive_fb_format = fb_fmt;

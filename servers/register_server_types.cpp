@@ -71,6 +71,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_data_rd.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_device.h"
+#include "servers/rendering/renderer_rd/rd_program_precompile.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/shader_include_db.h"
@@ -263,6 +264,7 @@ void register_server_types() {
 	GDREGISTER_CLASS(RDShaderSPIRV);
 	GDREGISTER_CLASS(RDShaderFile);
 	GDREGISTER_CLASS(RDPipelineSpecializationConstant);
+	GDREGISTER_CLASS(RDProgramPrecompile);
 	GDREGISTER_CLASS(RDAccelerationStructureGeometry);
 	GDREGISTER_CLASS(RDAccelerationStructureInstance);
 	GDREGISTER_CLASS(RDPipelineShader);

@@ -33,9 +33,11 @@
 
 #include "core/config/project_settings.h"
 #include "core/math/geometry_3d.h"
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "core/variant/typed_array.h"
+#include "servers/rendering/renderer_rd/ange_unified/render_ange_unified.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server_types.h"
 #include "servers/rendering/shader_language.h"
@@ -59,6 +61,68 @@ RenderingServer *RenderingServer::create() {
 
 	return nullptr;
 }
+
+namespace {
+
+Dictionary spatial_prewarm_counts(int p_count, bool p_pending) {
+	Dictionary status;
+	status["total"] = p_count;
+	status["pending"] = p_pending ? p_count : 0;
+	status["failed"] = p_pending ? 0 : p_count;
+	status["ready"] = 0;
+	status["shader_ready"] = 0;
+	status["pipeline_ready"] = 0;
+	return status;
+}
+
+Dictionary step_spatial_on_render_thread(const Array &p_requests) {
+	auto *renderer = RendererSceneRenderImplementation::RenderAngeUnified::get_singleton();
+	if (!renderer) {
+		return spatial_prewarm_counts(p_requests.size(), false);
+	}
+	return renderer->spatial_prewarm_step(p_requests);
+}
+
+// Only the main thread reads or writes the polling dictionary. Dropping it on
+// cancellation also discards any late result without retaining a scene or host.
+void publish_spatial_prewarm(Dictionary p_poll, const Dictionary &p_result) {
+	p_poll["result"] = p_result;
+}
+
+void dispatch_spatial_prewarm(const Array &p_requests, const Dictionary &p_poll) {
+	const Dictionary result = step_spatial_on_render_thread(p_requests);
+	callable_mp_static(&publish_spatial_prewarm).call_deferred(p_poll, result);
+}
+
+Dictionary spatial_prewarm_step(const Array &p_requests, Dictionary p_poll) {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	ERR_FAIL_COND_V(!Thread::is_main_thread() || !rs || p_poll.is_read_only(), Dictionary());
+	if (rs->is_on_render_thread()) {
+		return step_spatial_on_render_thread(p_requests);
+	}
+
+	// In threaded builds a synchronous return command would stall behind the
+	// entire render queue. Keep one outstanding step per immutable batch.
+	Dictionary result;
+	if (p_poll.has("result")) {
+		result = p_poll["result"];
+		p_poll.erase("result");
+		p_poll.erase("queued");
+		if (int(result["pending"]) == 0) {
+			return result;
+		}
+	} else {
+		result = spatial_prewarm_counts(p_requests.size(), true);
+		if (p_poll.has("queued")) {
+			return result;
+		}
+	}
+	p_poll["queued"] = true;
+	rs->call_on_render_thread(callable_mp_static(&dispatch_spatial_prewarm).bind(p_requests.duplicate(true), p_poll));
+	return result;
+}
+
+} // namespace
 
 Array RenderingServer::_texture_debug_usage_bind() {
 	List<RenderingServerTypes::TextureInfo> list;
@@ -3699,6 +3763,7 @@ void RenderingServer::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("is_on_render_thread"), &RenderingServer::is_on_render_thread);
 	ClassDB::bind_method(D_METHOD("call_on_render_thread", "callable"), &RenderingServer::call_on_render_thread);
+	ClassDB::bind_static_method("RenderingServer", D_METHOD("spatial_prewarm_step", "requests", "poll_state"), &spatial_prewarm_step);
 
 #ifndef DISABLE_DEPRECATED
 	ClassDB::bind_method(D_METHOD("has_feature", "feature"), &RenderingServer::has_feature);

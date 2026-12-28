@@ -1655,7 +1655,9 @@ void ShaderRD::version_start_group_compile(RID p_version, int p_group) {
 		version->initialize_needed = false;
 		return;
 	}
-	if (_version_group_enabled(version, p_group)) {
+	// A sibling compile failure may have retired the entire variant array.
+	// Only a new shader revision can initialize it again.
+	if (version->variants.is_empty() || _version_group_enabled(version, p_group)) {
 		return;
 	}
 	version->groups_enabled.write[p_group] = true;
@@ -1706,6 +1708,19 @@ void ShaderRD::version_poll_finish_completed_groups(RID p_version) {
 	for (int g = 0; g < version->group_compilation_tasks.size(); g++) {
 		WorkerThreadPool::GroupID group_task = version->group_compilation_tasks[g];
 		if (group_task != 0 && WorkerThreadPool::get_singleton()->is_group_task_completed(group_task)) {
+			// A failed group retires the whole version in _compile_version_end().
+			// Defer that cleanup while sibling workers still own the arrays:
+			// polling must never turn into a wait on an unfinished sibling.
+			for (int variant : group_to_variant_map[g]) {
+				if (variants_enabled[variant] && version->variants[variant].is_null()) {
+					for (WorkerThreadPool::GroupID sibling : version->group_compilation_tasks) {
+						if (sibling && !WorkerThreadPool::get_singleton()->is_group_task_completed(sibling)) {
+							return;
+						}
+					}
+					break;
+				}
+			}
 			_compile_version_end(version, g);
 			if (version->variants.is_empty()) {
 				break;

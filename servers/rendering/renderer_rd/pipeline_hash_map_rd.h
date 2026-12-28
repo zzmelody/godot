@@ -198,6 +198,32 @@ public:
 		}
 	}
 
+	// Render-thread polling. As for get_pipeline(), the caller owns map adoption.
+	// Keep task reclamation in wait_for_pipeline()/clear_pipelines(): a worker
+	// may publish a pipeline before returning, or return without publishing one.
+	Error request_pipeline(const Key &p_key, RSE::PipelineSource p_source) {
+		const uint32_t hash = p_key.hash();
+		if (get_pipeline(p_key, hash, false, p_source).is_valid()) {
+			return OK;
+		}
+		if (hash_map.has(hash)) {
+			return FAILED; // A previous blocking lookup cached the failure.
+		}
+
+		{
+			MutexLock lock(local_mutex);
+			const WorkerThreadPool::TaskID *task = compilation_tasks.getptr(hash);
+			if (task && *task != WorkerThreadPool::INVALID_TASK_ID && !WorkerThreadPool::get_singleton()->is_task_completed(*task)) {
+				return ERR_BUSY;
+			}
+		}
+		// Completion can race the initial queue drain. Check once more before
+		// declaring failure, without resubmitting or waiting for the task.
+		_add_new_pipelines_to_map();
+		const RID *pipeline = hash_map.getptr(hash);
+		return pipeline && pipeline->is_valid() ? OK : FAILED;
+	}
+
 	// Delete all cached pipelines. Can stall if background compilation is in progress.
 	void clear_pipelines() {
 		_wait_for_all_pipelines();

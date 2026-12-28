@@ -53,6 +53,7 @@
 #include "core/profiling/profiling.h"
 #include "core/templates/fixed_vector.h"
 #include "servers/rendering/renderer_rd/height_capture_checked_sink.h"
+#include "servers/rendering/renderer_rd/rd_program_precompile.h"
 #include "servers/rendering/renderer_rd/storage_rd/particles_storage.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_server.h"
@@ -22147,13 +22148,13 @@ static Vector<RenderingDevice::PipelineSpecializationConstant> _get_spec_constan
 	return ret;
 }
 
-RID RenderingDevice::_render_pipeline_create(RID p_shader, FramebufferFormatID p_framebuffer_format, VertexFormatID p_vertex_format, RenderPrimitive p_render_primitive, const Ref<RDPipelineRasterizationState> &p_rasterization_state, const Ref<RDPipelineMultisampleState> &p_multisample_state, const Ref<RDPipelineDepthStencilState> &p_depth_stencil_state, const Ref<RDPipelineColorBlendState> &p_blend_state, BitField<PipelineDynamicStateFlags> p_dynamic_state_flags, uint32_t p_for_render_pass, const TypedArray<RDPipelineSpecializationConstant> &p_specialization_constants) {
-	PipelineRasterizationState rasterization_state;
+RDProgramPrecompile::Pipeline RDProgramPrecompile::snapshot(const Ref<RDPipelineRasterizationState> &p_rasterization_state, const Ref<RDPipelineMultisampleState> &p_multisample_state, const Ref<RDPipelineDepthStencilState> &p_depth_stencil_state, const Ref<RDPipelineColorBlendState> &p_blend_state, const TypedArray<RDPipelineSpecializationConstant> &p_specialization_constants) {
+	RD::PipelineRasterizationState rasterization_state;
 	if (p_rasterization_state.is_valid()) {
 		rasterization_state = p_rasterization_state->base;
 	}
 
-	PipelineMultisampleState multisample_state;
+	RD::PipelineMultisampleState multisample_state;
 	if (p_multisample_state.is_valid()) {
 		multisample_state = p_multisample_state->base;
 		for (int i = 0; i < p_multisample_state->sample_masks.size(); i++) {
@@ -22162,12 +22163,12 @@ RID RenderingDevice::_render_pipeline_create(RID p_shader, FramebufferFormatID p
 		}
 	}
 
-	PipelineDepthStencilState depth_stencil_state;
+	RD::PipelineDepthStencilState depth_stencil_state;
 	if (p_depth_stencil_state.is_valid()) {
 		depth_stencil_state = p_depth_stencil_state->base;
 	}
 
-	PipelineColorBlendState color_blend_state;
+	RD::PipelineColorBlendState color_blend_state;
 	if (p_blend_state.is_valid()) {
 		color_blend_state = p_blend_state->base;
 		for (int i = 0; i < p_blend_state->attachments.size(); i++) {
@@ -22178,7 +22179,149 @@ RID RenderingDevice::_render_pipeline_create(RID p_shader, FramebufferFormatID p
 		}
 	}
 
-	return render_pipeline_create(p_shader, p_framebuffer_format, p_vertex_format, p_render_primitive, rasterization_state, multisample_state, depth_stencil_state, color_blend_state, p_dynamic_state_flags, p_for_render_pass, _get_spec_constants(p_specialization_constants));
+	Pipeline result;
+	result.raster = rasterization_state;
+	result.multisample = multisample_state;
+	result.depth = depth_stencil_state;
+	result.blend = color_blend_state;
+	result.constants = _get_spec_constants(p_specialization_constants);
+	return result;
+}
+
+void RDProgramPrecompile::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("start", "source", "fragment", "name"), &RDProgramPrecompile::start);
+	ClassDB::bind_method(D_METHOD("is_ready"), &RDProgramPrecompile::is_ready);
+	ClassDB::bind_method(D_METHOD("get_shader"), &RDProgramPrecompile::get_shader);
+	ClassDB::bind_method(D_METHOD("get_compile_error"), &RDProgramPrecompile::get_compile_error);
+	ClassDB::bind_method(D_METHOD("queue_triangles", "format", "pass", "raster", "multisample", "depth", "blend", "constants"), &RDProgramPrecompile::queue_triangles);
+	ClassDB::bind_method(D_METHOD("get_pipeline", "id"), &RDProgramPrecompile::get_pipeline);
+}
+
+bool RDProgramPrecompile::start(const String &p_source, const String &p_fragment, const String &p_name) {
+	ERR_FAIL_COND_V(device || p_source.is_empty(), false);
+	device = RD::get_singleton();
+	ERR_FAIL_NULL_V(device, false);
+	source = p_source;
+	fragment = p_fragment;
+	name = p_name;
+	compute = fragment.is_empty();
+	pipelines.set_creation_object_and_function(this, &RDProgramPrecompile::create_pipeline);
+	if (compute) {
+		// The complete compute descriptor is already known. Use one worker
+		// for the dependent stages, never wait on a child in the same pool.
+		Pipeline key;
+		key.id = ++last_pipeline;
+		pipelines.compile_pipeline(key, key.id, RSE::PIPELINE_SOURCE_SURFACE, false);
+	} else {
+		shader_task = WorkerThreadPool::get_singleton()->add_native_task([](void *p_owner) {
+			static_cast<RDProgramPrecompile *>(p_owner)->compile_shader();
+		}, this, false, "RD shader compilation");
+	}
+	return true;
+}
+
+void RDProgramPrecompile::compile_shader() {
+	Vector<RD::ShaderStageSPIRVData> stages;
+	auto compile = [&](RD::ShaderStage p_stage, const String &p_code) {
+		RD::ShaderStageSPIRVData stage;
+		stage.shader_stage = p_stage;
+		stage.spirv = device->shader_compile_spirv_from_source(p_stage, p_code, RD::SHADER_LANGUAGE_GLSL, &error);
+		if (stage.spirv.is_empty() || !error.is_empty()) {
+			return false;
+		}
+		stages.push_back(stage);
+		return true;
+	};
+	if (compile(compute ? RD::SHADER_STAGE_COMPUTE : RD::SHADER_STAGE_VERTEX, source) &&
+			(compute || compile(RD::SHADER_STAGE_FRAGMENT, fragment))) {
+		shader = device->shader_create_from_spirv(stages, name);
+		if (shader.is_valid() && !compute) {
+			device->shader_prewarm_rid_async(shader);
+		}
+	}
+	source = String();
+	fragment = String();
+}
+
+bool RDProgramPrecompile::is_ready() {
+	ERR_FAIL_COND_V(!device || device != RD::get_singleton() || !device->native_immutable_is_render_thread(), false);
+	if (compute) {
+		Pipeline key;
+		key.id = 1;
+		return pipelines.request_pipeline(key, RSE::PIPELINE_SOURCE_SURFACE) != ERR_BUSY;
+	}
+	return shader_task == WorkerThreadPool::INVALID_TASK_ID || WorkerThreadPool::get_singleton()->is_task_completed(shader_task);
+}
+
+void RDProgramPrecompile::join_shader() {
+	if (compute) {
+		pipelines.wait_for_pipeline(1);
+	} else if (shader_task != WorkerThreadPool::INVALID_TASK_ID) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(shader_task);
+		shader_task = WorkerThreadPool::INVALID_TASK_ID;
+	}
+}
+
+RID RDProgramPrecompile::get_shader() {
+	ERR_FAIL_COND_V(!device || device != RD::get_singleton() || !device->native_immutable_is_render_thread(), RID());
+	join_shader();
+	return shader;
+}
+
+String RDProgramPrecompile::get_compile_error() {
+	ERR_FAIL_COND_V(!device || device != RD::get_singleton() || !device->native_immutable_is_render_thread(), String());
+	join_shader();
+	return error;
+}
+
+void RDProgramPrecompile::create_pipeline(Pipeline p_key) {
+	RID pipeline;
+	if (compute) {
+		compile_shader();
+		if (shader.is_valid()) {
+			pipeline = device->compute_pipeline_create(shader);
+		}
+	} else {
+		pipeline = device->render_pipeline_create(shader, p_key.format, RD::INVALID_ID, RD::RENDER_PRIMITIVE_TRIANGLES,
+				p_key.raster, p_key.multisample, p_key.depth, p_key.blend, 0, p_key.pass, p_key.constants);
+	}
+	pipelines.add_compiled_pipeline(p_key.id, pipeline);
+}
+
+uint32_t RDProgramPrecompile::queue_triangles(int64_t p_format, int32_t p_pass, const Ref<RDPipelineRasterizationState> &p_raster,
+		const Ref<RDPipelineMultisampleState> &p_ms, const Ref<RDPipelineDepthStencilState> &p_depth,
+		const Ref<RDPipelineColorBlendState> &p_blend, const TypedArray<RDPipelineSpecializationConstant> &p_constants) {
+	ERR_FAIL_COND_V(compute || p_pass < 0 || p_format == RD::INVALID_FORMAT_ID || get_shader().is_null(), 0);
+	// The caller has already performed the full pass-key lookup. An opaque
+	// serial, not a truncated descriptor hash, identifies its cache entry.
+	Pipeline key = snapshot(p_raster, p_ms, p_depth, p_blend, p_constants);
+	key.format = p_format;
+	key.pass = p_pass;
+	key.id = ++last_pipeline;
+	pipelines.compile_pipeline(key, key.id, RSE::PIPELINE_SOURCE_SURFACE, true);
+	return key.id;
+}
+
+RID RDProgramPrecompile::get_pipeline(uint32_t p_id) {
+	ERR_FAIL_COND_V(!device || device != RD::get_singleton() || !device->native_immutable_is_render_thread(), RID());
+	ERR_FAIL_COND_V(!p_id || p_id > last_pipeline, RID());
+	// Already submitted, including failed jobs. Only the first use joins.
+	Pipeline key;
+	key.id = p_id;
+	return pipelines.get_pipeline(key, key.id, true, RSE::PIPELINE_SOURCE_SURFACE);
+}
+
+RDProgramPrecompile::~RDProgramPrecompile() {
+	join_shader();
+	pipelines.clear_pipelines();
+	if (device && device == RD::get_singleton() && shader.is_valid()) {
+		device->free_rid(shader);
+	}
+}
+
+RID RenderingDevice::_render_pipeline_create(RID p_shader, FramebufferFormatID p_framebuffer_format, VertexFormatID p_vertex_format, RenderPrimitive p_render_primitive, const Ref<RDPipelineRasterizationState> &p_rasterization_state, const Ref<RDPipelineMultisampleState> &p_multisample_state, const Ref<RDPipelineDepthStencilState> &p_depth_stencil_state, const Ref<RDPipelineColorBlendState> &p_blend_state, BitField<PipelineDynamicStateFlags> p_dynamic_state_flags, uint32_t p_for_render_pass, const TypedArray<RDPipelineSpecializationConstant> &p_specialization_constants) {
+	const auto state = RDProgramPrecompile::snapshot(p_rasterization_state, p_multisample_state, p_depth_stencil_state, p_blend_state, p_specialization_constants);
+	return render_pipeline_create(p_shader, p_framebuffer_format, p_vertex_format, p_render_primitive, state.raster, state.multisample, state.depth, state.blend, p_dynamic_state_flags, p_for_render_pass, state.constants);
 }
 
 RID RenderingDevice::_compute_pipeline_create(RID p_shader, const TypedArray<RDPipelineSpecializationConstant> &p_specialization_constants = TypedArray<RDPipelineSpecializationConstant>()) {

@@ -317,10 +317,32 @@ private:
 	bool disable_ubershaders = false;
 	bool use_dual_src_tile_fog = false;
 
+	// View-owned observations only. Never retain materials, geometry, or a
+	// pipeline RID across calls: shader edits clear the owning pipeline cache.
+	struct SpatialPassLayout {
+		RD::FramebufferFormatID format = RD::INVALID_FORMAT_ID;
+		uint32_t subpass = 0;
+		bool reactive = false;
+	};
+	struct SpatialView {
+		RID scenario;
+		SpatialPassLayout gbuffer;
+		SpatialPassLayout forward;
+		SpatialPassLayout alpha;
+		SceneShaderAngeUnified::ShaderSpecialization specialization = {};
+		uint32_t features = 0;
+		bool reverse_cull = false;
+		bool defer_fog = false;
+	};
+
+	void _set_spatial_fog_specialization(SceneShaderAngeUnified::ShaderSpecialization &r_spec, RID p_environment) const;
+	Error _spatial_prewarm_request(const Dictionary &p_request, bool &r_shader_ready, bool &r_pipeline_ready, bool &r_observed_layout);
+
 	class RenderBufferDataAngeUnified : public RenderBufferCustomDataRD {
 		GDCLASS(RenderBufferDataAngeUnified, RenderBufferCustomDataRD);
 
 	public:
+		SpatialView spatial_view;
 		RenderSceneBuffersRD *render_buffers = nullptr;
 		Size2i allocated_size;
 		RD::DataFormat allocated_color_format = RD::DATA_FORMAT_MAX;
@@ -388,6 +410,7 @@ private:
 		GBufferInputUsetEntry cached_gbuf_input_uset[2][6];
 
 		void clear_cached_handles() {
+			spatial_view = {};
 			for (int i = 0; i < 512; i++) {
 				cached_main_fb[i] = MainFBCacheEntry();
 			}
@@ -1326,6 +1349,7 @@ public:
 
 	RID fog_terrain_texture(const RenderSceneBuffersRD *p_buffers) const;
 	static RenderAngeUnified *get_singleton() { return singleton; }
+	Dictionary spatial_prewarm_step(const Array &p_requests);
 
 	virtual RID reflection_probe_create_framebuffer(RID p_color, RID p_depth) override;
 
