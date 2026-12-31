@@ -126,7 +126,7 @@ def configure(env: "SConsEnvironment"):
     if is_apple_clang(env) and cc_version_major == 1500 and cc_version_minor == 0:
         env.Prepend(LINKFLAGS=["-ld_classic"])
 
-    if env.dev_build:
+    if env.dev_build or (not env["production"] and env["target"] != "template_release"):
         env.Prepend(LINKFLAGS=["-Xlinker", "-no_deduplicate"])
 
     ccache_path = os.environ.get("CCACHE", "")
