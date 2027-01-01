@@ -17891,10 +17891,12 @@ void RenderingDevice::swap_buffers(bool p_present) {
 	}
 
 	GodotProfileZoneGroupedFirst(_profile_zone, "_end_frame");
+	ANDROID_STAGE_FIRST(_profile_zone, "_end_frame");
 	const Error end_error = _end_frame();
 	ERR_FAIL_COND_MSG(end_error != OK, "Failed to seal the rendering frame.");
 
 	GodotProfileZoneGrouped(_profile_zone, "_execute_frame");
+	ANDROID_STAGE_NEXT(_profile_zone, "_execute_frame");
 	const Error issue_error = _execute_frame(p_present);
 	ERR_FAIL_COND_MSG(issue_error != OK, "Failed to issue the rendering frame.");
 
@@ -17905,6 +17907,7 @@ void RenderingDevice::swap_buffers(bool p_present) {
 	qualification_frame_advance_pending = true;
 
 	GodotProfileZoneGrouped(_profile_zone, "_begin_frame");
+	ANDROID_STAGE_NEXT(_profile_zone, "_begin_frame");
 	const Error begin_error = _begin_frame(true);
 	if (begin_error == ERR_BUSY && frame_issue_error.load() == OK && frame_wait_error.load() == OK && !frame_wait_native_code_valid.load()) {
 		return; // No fence error was observed; recording stays suspended.
@@ -18613,6 +18616,7 @@ Error RenderingDevice::_begin_frame(bool p_presented, bool p_nonblocking) {
 		return ERR_BUSY;
 	}
 	GodotProfileZoneGroupedFirst(_profile_zone, "_stall_for_frame");
+	ANDROID_STAGE_FIRST(_profile_zone, "_stall_for_frame");
 	if (failed_wait_frame >= 0 && failed_wait_frame != frame) {
 		const Error previous_error = _stall_for_frame(failed_wait_frame, p_nonblocking);
 		if (previous_error != OK) {
@@ -18651,20 +18655,24 @@ Error RenderingDevice::_begin_frame(bool p_presented, bool p_nonblocking) {
 
 	if (command_pool_reset_enabled) {
 		GodotProfileZoneGrouped(_profile_zone, "driver->command_pool_reset");
+		ANDROID_STAGE_NEXT(_profile_zone, "driver->command_pool_reset");
 		bool reset = driver->command_pool_reset(frames[frame].command_pool);
 		ERR_FAIL_COND_V(!reset, _fail_frame_issue(FAILED));
 	}
 
 	if (p_presented) {
 		GodotProfileZoneGrouped(_profile_zone, "update_perf_report");
+		ANDROID_STAGE_NEXT(_profile_zone, "update_perf_report");
 		update_perf_report();
 		driver->linear_uniform_set_pools_reset(frame);
 	}
 
 	// Begin recording on the frame's command buffers.
 	GodotProfileZoneGrouped(_profile_zone, "driver->begin_segment");
+	ANDROID_STAGE_NEXT(_profile_zone, "driver->begin_segment");
 	driver->begin_segment(frame, frames_drawn++);
 	GodotProfileZoneGrouped(_profile_zone, "driver->command_buffer_begin");
+	ANDROID_STAGE_NEXT(_profile_zone, "driver->command_buffer_begin");
 	frames[frame].primary_command_buffer_begun = driver->command_buffer_begin(frames[frame].command_buffer);
 	if (!frames[frame].primary_command_buffer_begun) {
 		frames[frame].chain_prefix_poisoned = true;
@@ -18672,6 +18680,7 @@ Error RenderingDevice::_begin_frame(bool p_presented, bool p_nonblocking) {
 
 	// Reset the graph.
 	GodotProfileZoneGrouped(_profile_zone, "draw_graph.begin");
+	ANDROID_STAGE_NEXT(_profile_zone, "draw_graph.begin");
 	draw_graph.begin(frames[frame].primary_command_buffer_begun);
 	if (!frames[frame].primary_command_buffer_begun) {
 		return _fail_frame_issue(FAILED);
@@ -18698,6 +18707,7 @@ Error RenderingDevice::_begin_frame(bool p_presented, bool p_nonblocking) {
 
 	// Erase pending resources.
 	GodotProfileZoneGrouped(_profile_zone, "_free_pending_resources");
+	ANDROID_STAGE_NEXT(_profile_zone, "_free_pending_resources");
 	_free_pending_resources(frame);
 
 	// Advance staging buffers if used.
@@ -18957,16 +18967,19 @@ Error RenderingDevice::_end_frame(bool p_nonblocking) {
 	// The command buffer must be copied into a stack variable as the driver workarounds can change the command buffer in use.
 	RDD::CommandBufferID command_buffer = frames[frame].command_buffer;
 	GodotProfileZoneGroupedFirst(_profile_zone, "_submit_transfer_workers");
+	ANDROID_STAGE_FIRST(_profile_zone, "_submit_transfer_workers");
 	const Error transfer_error = _submit_transfer_workers(command_buffer, qualification_frame);
 	if (transfer_error != OK) {
 		return transfer_error == ERR_BUSY ? transfer_error : _fail_frame_issue(transfer_error);
 	}
 	GodotProfileZoneGrouped(_profile_zone, "_submit_transfer_barriers");
+	ANDROID_STAGE_NEXT(_profile_zone, "_submit_transfer_barriers");
 	if (!qualification_frame) {
 		_submit_transfer_barriers(command_buffer);
 	}
 
 	GodotProfileZoneGrouped(_profile_zone, "draw_graph.end");
+	ANDROID_STAGE_NEXT(_profile_zone, "draw_graph.end");
 	{
 		NativeDrainDiagnostic::Span graph_trace("graph.ordinary", uintptr_t(this), command_buffer.id, frame, frames[frame].swap_chains_to_present.size(), frames[frame].fence_signaled, qualification_frame);
 		draw_graph.end(RENDER_GRAPH_REORDER == 1, RENDER_GRAPH_FULL_BARRIERS == 1, command_buffer, frames[frame].command_buffer_pool);
@@ -18985,8 +18998,10 @@ Error RenderingDevice::_end_frame(bool p_nonblocking) {
 	}
 #endif
 	GodotProfileZoneGrouped(_profile_zone, "driver->command_buffer_end");
+	ANDROID_STAGE_NEXT(_profile_zone, "driver->command_buffer_end");
 	driver->command_buffer_end(command_buffer);
 	GodotProfileZoneGrouped(_profile_zone, "driver->end_segment");
+	ANDROID_STAGE_NEXT(_profile_zone, "driver->end_segment");
 	frames[frame].qualification_graph_closed = true;
 	const Error segment_error = driver->end_segment_checked(qualification_frame);
 	if (segment_error == OK) {
@@ -19299,6 +19314,7 @@ Error RenderingDevice::_stall_for_frame(uint32_t p_frame, bool p_nonblocking) {
 	const bool had_signaled_fence = frames[p_frame].fence_signaled;
 	if (had_signaled_fence) {
 		GodotProfileZoneGroupedFirst(_profile_zone, "driver->fence_wait");
+		ANDROID_STAGE_FIRST(_profile_zone, "driver->fence_wait");
 
 		Error wait_error = OK;
 		if (p_nonblocking) {
