@@ -28,6 +28,7 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
+#include "core/profiling/qa_pipeline_interval.h"
 #include "shader_rd.h"
 
 #include "core/config/engine.h"
@@ -547,6 +548,7 @@ Vector<String> ShaderRD::_build_variant_stage_sources(uint32_t p_variant, Compil
 
 void ShaderRD::_compile_variant_impl(uint32_t p_variant, CompileData p_data, bool p_skip_mobile_gate) {
 	uint32_t variant = group_to_variant_map[p_data.group][p_variant];
+	QA_PIPELINE_SCOPE(qa_variant, "compile/%.68s/%u/%u", name.utf8().get_data(), variant, (unsigned)p_data.group);
 	if (!variants_enabled[variant]) {
 		return; // Variant is disabled, return.
 	}
@@ -1109,6 +1111,7 @@ void ShaderRD::_rollback_cache_load(Vector<RID> &r_variants, Vector<Vector<uint8
 
 void ShaderRD::_load_variant_from_cache_impl(uint32_t p_variant, CompileData p_data, bool p_skip_mobile_gate) {
 	uint32_t variant = group_to_variant_map[p_data.group][p_variant];
+	QA_PIPELINE_SCOPE(qa_variant, "read/%.68s/%u/%u", name.utf8().get_data(), variant, (unsigned)p_data.group);
 	if (!variants_enabled[variant]) {
 		if (p_data.version->variants[variant].is_valid()) {
 			RD::get_singleton()->free_rid(p_data.version->variants[variant]);

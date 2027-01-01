@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/profiling/qa_pipeline_interval.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/os/mutex.h"
 #include "core/templates/hash_map.h"
@@ -138,6 +139,7 @@ public:
 		// Queue a background compilation task.
 		WorkerThreadPool::TaskID task_id = WorkerThreadPool::get_singleton()->add_template_task(creation_object, creation_function, p_key, p_high_priority, "PipelineCompilation");
 		compilation_tasks.insert(p_key_hash, task_id);
+		QA_PIPELINE_SCOPE(qa_pipeline_issue, "enqueue/%lld/%u/%u/%u", (long long)task_id, p_key_hash, (unsigned)p_source, (unsigned)p_high_priority);
 	}
 
 	void wait_for_pipeline(uint32_t p_key_hash) {
@@ -159,6 +161,7 @@ public:
 		}
 
 		if (task_id_to_wait != WorkerThreadPool::INVALID_TASK_ID) {
+			QA_PIPELINE_SCOPE(qa_pipeline_wait, "wait_pipeline/%lld/%u", (long long)task_id_to_wait, p_key_hash);
 			WorkerThreadPool::get_singleton()->wait_for_task_completion(task_id_to_wait);
 		}
 	}
