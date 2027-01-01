@@ -29,6 +29,7 @@
 /**************************************************************************/
 
 #include "core/config/project_settings.h"
+#include "core/profiling/qa_pipeline_interval.h"
 #include "core/extension/gdextension_scene_late_depth.h"
 #include "servers/rendering/renderer_rd/ange_unified/render_ange_unified.h"
 #include "servers/rendering/renderer_rd/effects/separate_translucency.h"
@@ -1280,6 +1281,13 @@ void RenderAngeUnified::_render_list_template(RenderingDevice::DrawListID p_draw
 			}
 			if (shader != prev_shader || pipeline_hash != prev_pipeline_hash || prev_pipeline_hash == 0) {
 				RSE::PipelineSource src = pipeline_key.ubershader ? RSE::PIPELINE_SOURCE_DRAW : RSE::PIPELINE_SOURCE_SPECIALIZATION;
+				// Only after both draw caches miss. IDs are session-local, the
+				// source fingerprint is for cross-run correlation, never a key.
+				QA_PIPELINE_SCOPE(qa_draw, "draw/%u/%u/s%llx/m%u/g%u/i%u/c%lld",
+						(unsigned)p_pass_mode, pipeline_hash, (unsigned long long)shader->code.hash64(),
+						((unsigned)surf->sort.material_id_hi << 24) | (unsigned)surf->sort.material_id_lo,
+						(unsigned)surf->sort.geometry_id, surf->surface_index,
+						(long long)qa_pipeline_input_bytes.load(std::memory_order_relaxed));
 				pipeline_rd = shader->pipeline_hash_map.get_pipeline(pipeline_key, pipeline_hash, pipeline_key.ubershader == (ubershader_iterations - 1), src);
 				if (pipeline_rd.is_valid()) {
 					if (likely(pipeline_key.ubershader == 0)) {

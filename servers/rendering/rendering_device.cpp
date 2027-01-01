@@ -28,6 +28,7 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
+#include "core/profiling/qa_pipeline_interval.h"
 #include "rendering_device.h"
 #include "rendering_device.compat.inc"
 
@@ -20111,6 +20112,11 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 				cache_base_dir = "user://vulkan";
 #endif
 			}
+#ifdef ANDROID_ENABLED
+			// QA only. Pruning and saves stay inside this separate directory.
+			// Both first- and second-launch runs use this one cache namespace.
+			cache_base_dir = cache_base_dir.path_join("qa-pso-cold-0101-d6");
+#endif
 			String uuid_suffix;
 			const String cache_uuid = driver->get_pipeline_cache_uuid();
 			if (!cache_uuid.is_empty()) {
@@ -20155,6 +20161,11 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 			pipeline_cache_file_path = String();
 		}
 
+#if defined(ANDROID_ENABLED)
+		if (is_vulkan_driver) {
+			qa_pipeline_input_bytes.store(cache_data.size(), std::memory_order_relaxed);
+		}
+#endif
 		pipeline_cache_enabled = driver->pipeline_cache_create(cache_data);
 		if (is_vulkan_driver && !cache_data.is_empty() && driver->pipeline_cache_take_load_rejected()) {
 			WARN_PRINT(vformat("Removing rejected/corrupt pipeline cache file '%s'.", pipeline_cache_file_path));

@@ -4,6 +4,10 @@
 #if defined(ANDROID_ENABLED)
 #include <android/trace.h>
 #include <cstdio>
+#include <atomic>
+#include <cstdint>
+
+inline std::atomic<int64_t> qa_pipeline_input_bytes{ -1 };
 
 class QAPipelineInterval {
 	bool enabled = false;
