@@ -14440,11 +14440,13 @@ RDD::PipelineID RenderingDeviceDriverVulkan::compute_pipeline_create(ShaderID p_
 			pipeline_cache_misses.fetch_add(1u, std::memory_order_relaxed);
 			active_pipeline_compiles.fetch_add(1u, std::memory_order_acq_rel);
 #ifdef ANDROID_ENABLED
+			__android_log_print(ANDROID_LOG_INFO, "godot", "RD compute begin %.96s constants=%u", shader_info->name.utf8().get_data(), uint32_t(p_specialization_constants.size()));
 			const uint64_t compile_t0 = _android_pipeline_ticks_usec();
 #endif
 			err = vkCreateComputePipelines(vk_device, vk_cache, 1, &pipeline_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE), &vk_pipeline);
 #ifdef ANDROID_ENABLED
 			const uint64_t compile_t1 = _android_pipeline_ticks_usec();
+			__android_log_print(ANDROID_LOG_INFO, "godot", "RD compute end %.96s result=%d elapsed_us=%llu", shader_info->name.utf8().get_data(), int(err), (unsigned long long)(compile_t1 - compile_t0));
 			compile_elapsed_usec = compile_t1 >= compile_t0 ? (compile_t1 - compile_t0) : 0u;
 #endif
 			active_pipeline_compiles.fetch_sub(1u, std::memory_order_acq_rel);
