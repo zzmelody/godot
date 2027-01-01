@@ -20115,7 +20115,7 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 #ifdef ANDROID_ENABLED
 			// QA only. Pruning and saves stay inside this separate directory.
 			// Both first- and second-launch runs use this one cache namespace.
-			cache_base_dir = cache_base_dir.path_join("qa-pso-cold-0101-d7");
+			cache_base_dir = cache_base_dir.path_join("qa-pso-cold-0101-d8");
 #endif
 			String uuid_suffix;
 			const String cache_uuid = driver->get_pipeline_cache_uuid();

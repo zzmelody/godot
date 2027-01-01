@@ -431,6 +431,9 @@ public:
 		String code;
 #ifdef ANDROID_ENABLED
 		uint32_t qa_warmup_state = 0;
+		uint32_t qa_last_offer = 0;
+		uint64_t qa_offer_frame = 0;
+		uint64_t qa_ready_frame = 0;
 #endif
 
 		bool single_layer_water = false;

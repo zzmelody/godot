@@ -1318,6 +1318,9 @@ void RenderAngeUnified::_render_list_template(RenderingDevice::DrawListID p_draw
 					}
 				}
 				QA_PIPELINE_SCOPE(qa_interface, "uniforms%s", qa_symbols.utf8().get_data());
+				QA_PIPELINE_SCOPE(qa_offer, "offer/%u/%llu/%llu/%llu", shader->qa_last_offer,
+						(unsigned long long)shader->qa_offer_frame, (unsigned long long)shader->qa_ready_frame,
+						(unsigned long long)RSG::rasterizer->get_frame_number());
 #endif
 				pipeline_rd = shader->pipeline_hash_map.get_pipeline(pipeline_key, pipeline_hash, pipeline_key.ubershader == (ubershader_iterations - 1), src);
 				if (pipeline_rd.is_valid()) {
@@ -2278,10 +2281,15 @@ Error RenderAngeUnified::_spatial_prewarm_request(const Dictionary &p_request, b
 #ifdef ANDROID_ENABLED
 	shader->qa_warmup_state |= 16u;
 #endif
-	// Forward and alpha shading depend on per-instance light/probe pairings.
-	// A framebuffer match alone is insufficient. An unpaired guess can occupy
-	// the driver compiler while an actual shadow draw waits for its PSO.
-	if (!surface || shader->single_layer_water || after_dof || !gbuffer) {
+	// Keep first-view compilation clear of speculative work. Only the
+	// background queue may submit an unpaired alpha PSO, using an observed
+	// pass. The culled draw still looks up its exact key for every pairing.
+	bool background_alpha = false;
+#ifdef ANDROID_ENABLED
+	const Variant *background = p_request.getptr(SNAME("background"));
+	background_alpha = alpha && background && background->get_type() == Variant::BOOL && bool(*background);
+#endif
+	if (!surface || shader->single_layer_water || after_dof || (!gbuffer && !background_alpha)) {
 		return OK;
 	}
 
@@ -2297,18 +2305,28 @@ Error RenderAngeUnified::_spatial_prewarm_request(const Dictionary &p_request, b
 	key.primitive_type = meshes->mesh_surface_get_primitive(surface);
 	const bool mirrored = bool(p_request.get(SNAME("mirrored"), false)) != view.reverse_cull;
 	key.cull_mode = shader->get_cull_mode_from_cull_variant(mirrored ? ShaderData::CULL_VARIANT_REVERSED : ShaderData::CULL_VARIANT_NORMAL);
-	key.forward_features = _spatial_view_features(view.features, true, false);
+	key.forward_features = _spatial_view_features(view.features, gbuffer, false);
 	if (key.forward_features & SceneShaderAngeUnified::FWD_CAMERA_WATER) {
 		key.forward_features |= view.features & SceneShaderAngeUnified::FWD_WATER_SHAFTS_PRECOMPUTED;
 	}
 
-	// Only unpaired GBuffer surfaces can be prepared from a material
-	// request. Decal pairings use the exact key from the culled list.
 	auto &spec = key.shader_specialization;
 	spec = view.specialization;
-	_specialize_gbuffer(spec);
-	if (shader->unshaded && !defer_fog && spec.use_fog_sun_scatter) {
-		spec.directional_lights = view.specialization.directional_lights;
+	if (gbuffer) {
+		_specialize_gbuffer(spec);
+		if (shader->unshaded && !defer_fog && spec.use_fog_sun_scatter) {
+			spec.directional_lights = view.specialization.directional_lights;
+		}
+	} else {
+		// Match a normal transparent draw with no instance pairings. Keep
+		// directional lighting, fog and all other view specialization.
+		spec.use_light_projector = false;
+		spec.use_light_soft_shadows = false;
+		spec.omni_lights = 0;
+		spec.spot_lights = 0;
+		spec.area_lights = 0;
+		spec.reflection_probes = 0;
+		spec.decals = false;
 	}
 	spec.multimesh = bool(p_request.get(SNAME("multimesh"), false));
 	spec.multimesh_format_2d = spec.multimesh && bool(p_request.get(SNAME("multimesh_2d"), false));
@@ -2320,9 +2338,22 @@ Error RenderAngeUnified::_spatial_prewarm_request(const Dictionary &p_request, b
 		return ERR_INVALID_DATA;
 	}
 #ifdef ANDROID_ENABLED
-	shader->qa_warmup_state |= 32u;
+	shader->qa_warmup_state |= 32u | (background_alpha ? 64u : 0u);
+	if (background_alpha && (!shader->qa_offer_frame || shader->qa_last_offer != key.hash())) {
+		shader->qa_last_offer = key.hash();
+		shader->qa_offer_frame = RSG::rasterizer->get_frame_number();
+		shader->qa_ready_frame = 0;
+	}
 #endif
 	const Error pipeline = shader->pipeline_hash_map.request_pipeline(key, RSE::PIPELINE_SOURCE_SURFACE);
+#ifdef ANDROID_ENABLED
+	if (background_alpha && pipeline == OK) {
+		shader->qa_warmup_state |= 128u;
+		if (!shader->qa_ready_frame) {
+			shader->qa_ready_frame = RSG::rasterizer->get_frame_number();
+		}
+	}
+#endif
 	r_pipeline_ready = pipeline == OK;
 	r_observed_layout = observed;
 	return pipeline;
