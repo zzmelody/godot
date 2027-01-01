@@ -28,6 +28,7 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
+#include "core/profiling/qa_pipeline_interval.h"
 #include "scene_shader_ange_unified.h"
 
 #include "core/config/project_settings.h"
@@ -505,6 +506,7 @@ Pair<ShaderRD *, RID> SceneShaderAngeUnified::ShaderData::get_native_shader_and_
 }
 
 void SceneShaderAngeUnified::ShaderData::_create_pipeline(PipelineKey p_pipeline_key) {
+	QA_PIPELINE_SCOPE(qa_key, "unified/%u/pass%u/uber%u/f%x", (unsigned)p_pipeline_key.version, p_pipeline_key.render_pass, p_pipeline_key.ubershader, p_pipeline_key.forward_features);
 	RID pipeline = create_native_pipeline(p_pipeline_key);
 	if (pipeline.is_valid()) {
 		pipeline_hash_map.add_compiled_pipeline(p_pipeline_key.hash(), pipeline);
