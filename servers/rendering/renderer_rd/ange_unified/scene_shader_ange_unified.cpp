@@ -116,6 +116,9 @@ bool SceneShaderAngeUnified::ShaderData::collect_static_shadow_inputs(const Shad
 }
 
 void SceneShaderAngeUnified::ShaderData::set_code(const String &p_code) {
+#ifdef ANDROID_ENABLED
+	qa_warmup_state = 0;
+#endif
 	// Invalidate before every early exit; an old successful source is not this one.
 	native_features_version = RID();
 	native_features_need_inverse = false;

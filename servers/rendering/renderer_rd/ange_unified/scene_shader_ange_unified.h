@@ -429,6 +429,9 @@ public:
 		uint32_t ubo_size = 0;
 
 		String code;
+#ifdef ANDROID_ENABLED
+		uint32_t qa_warmup_state = 0;
+#endif
 
 		bool single_layer_water = false;
 		bool water_bounded_lights = false;
