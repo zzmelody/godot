@@ -49,6 +49,7 @@
 /**************************************************************************/
 
 #include "metal3_objects.h"
+#include "qa_metal_trim.h"
 
 #include "core/io/native_drain_diagnostic.h"
 #include "drivers/metal/metal_utils.h"
@@ -2526,6 +2527,13 @@ void MDCommandBuffer::_render_set_dirty_state() {
 
 	if (render.dirty.has_flag(RenderState::DIRTY_PIPELINE)) {
 		render.encoder->setRenderPipelineState(render.pipeline->state.get());
+#ifdef IOS_ENABLED
+		if (!render.encoder->label() && QAMetal::totals.calls != 0) {
+			char label[144];
+			QAMetal::consume(label);
+			render.encoder->setLabel(NS::String::string(label, NS::UTF8StringEncoding));
+		}
+#endif
 	}
 
 	if (render.dirty.has_flag(RenderState::DIRTY_VIEWPORT)) {

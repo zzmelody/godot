@@ -29,6 +29,7 @@
 /**************************************************************************/
 
 #include "drivers/metal/metal_allocator.h"
+#include "qa_metal_trim.h"
 
 #include "core/os/os.h"
 
@@ -823,6 +824,9 @@ uint64_t MetalHeapAllocator::get_heap_generation() const {
 }
 
 void MetalHeapAllocator::trim_idle(bool p_force) {
+#ifdef IOS_ENABLED
+	QAMetal::Trim qa_trim(p_force);
+#endif
 	const uint64_t epoch = idle_epoch.fetch_add(1, std::memory_order_relaxed) + 1;
 	LocalVector<MetalBuffer> evicted_buffers;
 	LocalVector<NS::SharedPtr<MTL::Heap>> evicted_heaps;
@@ -931,9 +935,19 @@ void MetalHeapAllocator::trim_idle(bool p_force) {
 		NS::SharedPtr<NS::AutoreleasePool> autorelease_pool = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
 		// Do not call setPurgeableState(Empty) before releasing evicted heaps:
 		// a previously submitted command buffer may still hold them via useHeaps().
+#ifdef IOS_ENABLED
+		QAMetal::totals.heaps += evicted_heaps.size();
+#endif
 		evicted_heaps.clear();
 		for (MetalBuffer &old : evicted_buffers) {
+#ifdef IOS_ENABLED
+			const uint64_t qa_length = old.buffer.get() ? old.buffer->length() : 0;
+			const uint64_t qa_start = QAMetal::wall();
+#endif
 			old.buffer.reset();
+#ifdef IOS_ENABLED
+			QAMetal::released(QAMetal::wall() - qa_start, qa_length, old.allocation.pool);
+#endif
 			_free_allocation(old.allocation);
 		}
 	}
