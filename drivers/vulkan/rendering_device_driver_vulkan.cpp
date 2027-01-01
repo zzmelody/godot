@@ -28,6 +28,7 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
+#include "core/profiling/qa_pipeline_interval.h"
 #include "core/io/native_drain_diagnostic.h"
 
 #include <atomic>
@@ -10023,6 +10024,7 @@ void RenderingDeviceDriverVulkan::_prewarm_compute_container_sync(const Ref<Rend
 		if (pipeline_cache_control_support) {
 			VkComputePipelineCreateInfo probe_ci = cp_ci;
 			probe_ci.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
+			QA_PIPELINE_SCOPE(qa_probe, "vk/prewarmProbe");
 			VkResult probe_err = vkCreateComputePipelines(vk_device, vk_cache, 1, &probe_ci, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE), &tmp_pipeline);
 			if (probe_err == VK_SUCCESS && tmp_pipeline != VK_NULL_HANDLE) {
 				prewarm_cache_hit = true;
@@ -10039,6 +10041,7 @@ void RenderingDeviceDriverVulkan::_prewarm_compute_container_sync(const Ref<Rend
 #ifdef ANDROID_ENABLED
 			const uint64_t compile_t0 = _android_pipeline_ticks_usec();
 #endif
+			QA_PIPELINE_SCOPE(qa_prewarm, "vk/prewarmCreate");
 			VkResult prewarm_err = vkCreateComputePipelines(vk_device, vk_cache, 1, &cp_ci, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE), &tmp_pipeline);
 #ifdef ANDROID_ENABLED
 			const uint64_t compile_t1 = _android_pipeline_ticks_usec();
@@ -13522,6 +13525,7 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 	// Finally, pipeline create info.
 
 	const ShaderInfo *shader_info = (const ShaderInfo *)p_shader.id;
+	QA_PIPELINE_SCOPE(qa_driver, "driver/graphics/%.82s", shader_info->name.utf8().get_data());
 
 	VkGraphicsPipelineCreateInfo pipeline_create_info = {};
 
@@ -13690,6 +13694,7 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 		if (pipeline_cache_control_support) {
 			VkGraphicsPipelineCreateInfo probe_ci = pipeline_create_info;
 			probe_ci.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
+			QA_PIPELINE_SCOPE(qa_probe, "vk/probeGraphics/%.78s", shader_info->name.utf8().get_data());
 			VkResult probe_err = vkCreateGraphicsPipelines(vk_device, vk_cache, 1, &probe_ci, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE), &vk_pipeline);
 			if (probe_err == VK_SUCCESS && vk_pipeline != VK_NULL_HANDLE) {
 				err = VK_SUCCESS;
@@ -13708,6 +13713,7 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 #ifdef ANDROID_ENABLED
 			const uint64_t compile_t0 = _android_pipeline_ticks_usec();
 #endif
+			QA_PIPELINE_SCOPE(qa_create, "vk/createGraphics/%.78s", shader_info->name.utf8().get_data());
 			err = vkCreateGraphicsPipelines(vk_device, vk_cache, 1, &pipeline_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE), &vk_pipeline);
 #ifdef ANDROID_ENABLED
 			const uint64_t compile_t1 = _android_pipeline_ticks_usec();
@@ -14379,6 +14385,7 @@ void RenderingDeviceDriverVulkan::command_compute_memory_barrier_compute_only(Co
 RDD::PipelineID RenderingDeviceDriverVulkan::compute_pipeline_create(ShaderID p_shader, VectorView<PipelineSpecializationConstant> p_specialization_constants) {
 	ERR_FAIL_COND_V(p_specialization_constants.size() > 0 && !p_specialization_constants.ptr(), PipelineID());
 	const ShaderInfo *shader_info = (const ShaderInfo *)p_shader.id;
+	QA_PIPELINE_SCOPE(qa_driver, "driver/compute/%.82s", shader_info->name.utf8().get_data());
 
 	VkComputePipelineCreateInfo pipeline_create_info = {};
 	pipeline_create_info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
@@ -14428,6 +14435,7 @@ RDD::PipelineID RenderingDeviceDriverVulkan::compute_pipeline_create(ShaderID p_
 		if (pipeline_cache_control_support) {
 			VkComputePipelineCreateInfo probe_ci = pipeline_create_info;
 			probe_ci.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
+			QA_PIPELINE_SCOPE(qa_probe, "vk/probeCompute/%.78s", shader_info->name.utf8().get_data());
 			VkResult probe_err = vkCreateComputePipelines(vk_device, vk_cache, 1, &probe_ci, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE), &vk_pipeline);
 			if (probe_err == VK_SUCCESS && vk_pipeline != VK_NULL_HANDLE) {
 				compute_cache_hit = true;
@@ -14442,6 +14450,7 @@ RDD::PipelineID RenderingDeviceDriverVulkan::compute_pipeline_create(ShaderID p_
 #ifdef ANDROID_ENABLED
 			const uint64_t compile_t0 = _android_pipeline_ticks_usec();
 #endif
+			QA_PIPELINE_SCOPE(qa_create, "vk/createCompute/%.78s", shader_info->name.utf8().get_data());
 			err = vkCreateComputePipelines(vk_device, vk_cache, 1, &pipeline_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_PIPELINE), &vk_pipeline);
 #ifdef ANDROID_ENABLED
 			const uint64_t compile_t1 = _android_pipeline_ticks_usec();

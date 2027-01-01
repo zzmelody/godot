@@ -29,6 +29,7 @@
 /**************************************************************************/
 
 #include "core/config/project_settings.h"
+#include "core/profiling/qa_pipeline_interval.h"
 #include "core/extension/gdextension_scene_late_depth.h"
 #include "servers/rendering/renderer_rd/ange_unified/render_ange_unified.h"
 #include "servers/rendering/renderer_rd/effects/separate_translucency.h"
@@ -1271,6 +1272,44 @@ void RenderAngeUnified::_render_list_template(RenderingDevice::DrawListID p_draw
 			}
 			if (shader != prev_shader || pipeline_hash != prev_pipeline_hash || prev_pipeline_hash == 0) {
 				RSE::PipelineSource src = pipeline_key.ubershader ? RSE::PIPELINE_SOURCE_DRAW : RSE::PIPELINE_SOURCE_SPECIALIZATION;
+				// Only after both draw caches miss. IDs are session-local, the
+				// source fingerprint is for cross-run correlation, never a key.
+				QA_PIPELINE_SCOPE(qa_draw, "draw/%u/%u/s%llx/m%u/g%u/i%u/c%lld",
+						(unsigned)p_pass_mode, pipeline_hash, (unsigned long long)shader->code.hash64(),
+						((unsigned)surf->sort.material_id_hi << 24) | (unsigned)surf->sort.material_id_lo,
+						(unsigned)surf->sort.geometry_id, surf->surface_index,
+						(long long)qa_pipeline_input_bytes.load(std::memory_order_relaxed));
+#ifdef ANDROID_ENABLED
+				// QA only. Identify the producer on a draw miss. Do not log user
+				// paths, shader source, material values or scene node names.
+				QA_PIPELINE_SCOPE(qa_surface, "surface/t%u/v%u/n%u/f%llx/a%llu/l%x/w%x/s%u/o%u",
+						inst->data ? (unsigned)inst->data->base_type : 0,
+						(unsigned)mesh_storage->mesh_surface_get_vertex_count(mesh_surface),
+						(unsigned)mesh_storage->mesh_surface_get_vertices_drawn_count(mesh_surface),
+						(unsigned long long)mesh_storage->mesh_surface_get_format(mesh_surface),
+						(unsigned long long)(RSG::rasterizer->get_frame_number() - surf->qa_created_frame),
+						(unsigned)inst->layer_mask, shader->qa_warmup_state,
+						(unsigned)(inst->data && inst->data->skeleton.is_valid()),
+						(unsigned)(inst->data && inst->data->material_override.is_valid()));
+				QA_PIPELINE_SCOPE(qa_kind, "kind/c%u/b%u/u%u/z%u/a%u/d%u/t%u/g%u/p%llx",
+						(unsigned)shader->code.length(), (unsigned)shader->blend_mode, (unsigned)shader->unshaded,
+						(unsigned)shader->depth_draw, (unsigned)shader->uses_alpha_pass(), (unsigned)shader->depth_test,
+						(unsigned)shader->texture_uniforms.size(), (unsigned)shader->uniforms.size(),
+						(unsigned long long)shader->path.get_file().hash64());
+				String qa_symbols;
+				if (ATrace_isEnabled()) {
+					for (const auto &entry : shader->uniforms) {
+						const String symbol = entry.key;
+						if (symbol.is_valid_ascii_identifier() && symbol.length() <= 40) {
+							qa_symbols += "/" + symbol;
+						}
+						if (qa_symbols.length() > 84) {
+							break;
+						}
+					}
+				}
+				QA_PIPELINE_SCOPE(qa_interface, "uniforms%s", qa_symbols.utf8().get_data());
+#endif
 				pipeline_rd = shader->pipeline_hash_map.get_pipeline(pipeline_key, pipeline_hash, pipeline_key.ubershader == (ubershader_iterations - 1), src);
 				if (pipeline_rd.is_valid()) {
 					if (likely(pipeline_key.ubershader == 0)) {
@@ -1708,6 +1747,9 @@ void RenderAngeUnified::_geometry_instance_add_surface_with_material(GeometryIns
 	sdcache->sort.material_id_lo = (p_material_id & 0x00FFFFFF);
 	sdcache->sort.shader_id = p_shader_id;
 	sdcache->sort.geometry_id = p_mesh.get_local_index();
+#ifdef ANDROID_ENABLED
+	sdcache->qa_created_frame = RSG::rasterizer->get_frame_number();
+#endif
 	sdcache->sort.priority = p_material->priority;
 
 #if PRELOAD_PIPELINES_ON_SURFACE_CACHE_CONSTRUCTION
@@ -2104,6 +2146,9 @@ Error RenderAngeUnified::_spatial_prewarm_request(const Dictionary &p_request, b
 
 	// is_valid(), get_shader_variant() and get_vertex_input_mask() can join a
 	// running worker. Only harvest finished groups and read the validated RID.
+#ifdef ANDROID_ENABLED
+	shader->qa_warmup_state |= 1u | (observed ? 2u : 0u) | (surface ? 4u : 0u) | (alpha ? 8u : 0u);
+#endif
 	shader->kick_shader_variant(version, false);
 	shader->poll_completed_shader_groups();
 	RID native_shader;
@@ -2113,6 +2158,9 @@ Error RenderAngeUnified::_spatial_prewarm_request(const Dictionary &p_request, b
 		return status;
 	}
 	r_shader_ready = true;
+#ifdef ANDROID_ENABLED
+	shader->qa_warmup_state |= 16u;
+#endif
 	// Forward and alpha shading depend on per-instance light/probe pairings.
 	// A framebuffer match alone is insufficient. An unpaired guess can occupy
 	// the driver compiler while an actual shadow draw waits for its PSO.
@@ -2154,6 +2202,9 @@ Error RenderAngeUnified::_spatial_prewarm_request(const Dictionary &p_request, b
 	if (key.vertex_format_id == RD::INVALID_FORMAT_ID) {
 		return ERR_INVALID_DATA;
 	}
+#ifdef ANDROID_ENABLED
+	shader->qa_warmup_state |= 32u;
+#endif
 	const Error pipeline = shader->pipeline_hash_map.request_pipeline(key, RSE::PIPELINE_SOURCE_SURFACE);
 	r_pipeline_ready = pipeline == OK;
 	r_observed_layout = observed;

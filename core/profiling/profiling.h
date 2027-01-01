@@ -266,3 +266,75 @@ void godot_cleanup_profiler();
 #define GodotProfileZoneScriptSystemCall(m_ptr, m_file, m_function, m_name, m_line)
 
 #endif
+
+#if defined(ANDROID_ENABLED)
+#include <android/log.h>
+#include <android/trace.h>
+#include <time.h>
+
+// Internal QA only. Mirror the existing grouped frame scopes into an attached
+// Android system trace. Keep aggregated timings for builds without app tracing.
+class AndroidStageTrace {
+public:
+	struct Timing {
+		const char *label;
+		uint64_t total = 0;
+		uint32_t count = 0;
+	};
+
+private:
+	Timing *current;
+	uint64_t start;
+	bool enabled;
+
+	static uint64_t now_us() {
+		timespec ts;
+		clock_gettime(CLOCK_MONOTONIC, &ts);
+		return uint64_t(ts.tv_sec) * 1000000 + ts.tv_nsec / 1000;
+	}
+
+	void finish() {
+		current->total += now_us() - start;
+		if (enabled) {
+			ATrace_endSection();
+		}
+		if (++current->count == 120) {
+			__android_log_print(ANDROID_LOG_INFO, "godot", "StageCPU %s %llu", current->label, (unsigned long long)current->total);
+			current->total = 0;
+			current->count = 0;
+		}
+	}
+
+public:
+	explicit AndroidStageTrace(Timing *p_timing) :
+			current(p_timing), enabled(ATrace_isEnabled()) {
+		if (enabled) {
+			ATrace_beginSection(current->label);
+		}
+		start = now_us();
+	}
+
+	void next(Timing *p_timing) {
+		finish();
+		current = p_timing;
+		if (enabled) {
+			ATrace_beginSection(current->label);
+		}
+		start = now_us();
+	}
+
+	~AndroidStageTrace() { finish(); }
+};
+
+#define ANDROID_STAGE_FIRST(m_group, m_name) \
+	static thread_local AndroidStageTrace::Timing android_timing##m_group{ "Godot/" m_name }; \
+	AndroidStageTrace android_stage##m_group(&android_timing##m_group)
+#define ANDROID_STAGE_NEXT(m_group, m_name) \
+	do { \
+		static thread_local AndroidStageTrace::Timing timing{ "Godot/" m_name }; \
+		android_stage##m_group.next(&timing); \
+	} while (false)
+#else
+#define ANDROID_STAGE_FIRST(m_group, m_name)
+#define ANDROID_STAGE_NEXT(m_group, m_name)
+#endif

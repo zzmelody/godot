@@ -1190,6 +1190,9 @@ protected:
 	};
 
 	struct GeometryInstanceSurfaceDataCache {
+#ifdef ANDROID_ENABLED
+		uint64_t qa_created_frame = 0;
+#endif
 		enum {
 			FLAG_PASS_DEPTH = 1,
 			FLAG_PASS_OPAQUE = 2,

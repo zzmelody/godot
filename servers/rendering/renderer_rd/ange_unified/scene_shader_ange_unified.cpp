@@ -28,6 +28,7 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
+#include "core/profiling/qa_pipeline_interval.h"
 #include "scene_shader_ange_unified.h"
 
 #include "core/config/project_settings.h"
@@ -109,6 +110,9 @@ bool SceneShaderAngeUnified::ShaderData::collect_static_shadow_inputs(const Shad
 }
 
 void SceneShaderAngeUnified::ShaderData::set_code(const String &p_code) {
+#ifdef ANDROID_ENABLED
+	qa_warmup_state = 0;
+#endif
 	// Invalidate before every early exit; an old successful source is not this one.
 	native_features_version = RID();
 	native_features_need_inverse = false;
@@ -505,6 +509,11 @@ Pair<ShaderRD *, RID> SceneShaderAngeUnified::ShaderData::get_native_shader_and_
 }
 
 void SceneShaderAngeUnified::ShaderData::_create_pipeline(PipelineKey p_pipeline_key) {
+	QA_PIPELINE_SCOPE(qa_key, "unified/%u/pass%u/uber%u/f%x", (unsigned)p_pipeline_key.version, p_pipeline_key.render_pass, p_pipeline_key.ubershader, p_pipeline_key.forward_features);
+	QA_PIPELINE_SCOPE(qa_features, "spec/%x/%x/%.9g/v%u/b%u/c%u/p%u",
+			p_pipeline_key.shader_specialization.packed_0, p_pipeline_key.shader_specialization.packed_1,
+			(double)p_pipeline_key.shader_specialization.packed_2, (unsigned)p_pipeline_key.vertex_format_id,
+			(unsigned)p_pipeline_key.framebuffer_format_id, (unsigned)p_pipeline_key.cull_mode, (unsigned)p_pipeline_key.primitive_type);
 	RID pipeline = create_native_pipeline(p_pipeline_key);
 	if (pipeline.is_valid()) {
 		pipeline_hash_map.add_compiled_pipeline(p_pipeline_key.hash(), pipeline);

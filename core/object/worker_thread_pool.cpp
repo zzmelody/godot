@@ -28,6 +28,7 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
+#include "core/profiling/qa_pipeline_interval.h"
 #include "worker_thread_pool.h"
 
 #include "core/object/class_db.h"
@@ -55,6 +56,7 @@ thread_local WorkerThreadPool::UnlockableLocks WorkerThreadPool::unlockable_lock
 #endif
 
 void WorkerThreadPool::_process_task(Task *p_task) {
+	QA_PIPELINE_SCOPE(qa_work, "work/%c/%lld/%.64s", p_task->group ? 'G' : 'T', (long long)(p_task->group ? p_task->group->self : p_task->self), p_task->description.utf8().get_data());
 #ifdef THREADS_ENABLED
 	int pool_thread_index = thread_ids[Thread::get_caller_id()];
 	ThreadData &curr_thread = threads[pool_thread_index];
@@ -406,6 +408,7 @@ bool WorkerThreadPool::is_task_completed(TaskID p_task_id) const {
 }
 
 Error WorkerThreadPool::wait_for_task_completion(TaskID p_task_id) {
+	QA_PIPELINE_SCOPE(qa_work, "wait/T/%lld", (long long)p_task_id);
 	task_mutex.lock();
 	Task **taskp = tasks.getptr(p_task_id);
 	if (!taskp) {
@@ -740,6 +743,7 @@ bool WorkerThreadPool::is_group_task_completed(GroupID p_group) const {
 }
 
 void WorkerThreadPool::wait_for_group_task_completion(GroupID p_group) {
+	QA_PIPELINE_SCOPE(qa_work, "wait/G/%lld", (long long)p_group);
 #ifdef THREADS_ENABLED
 	task_mutex.lock();
 	Group **groupp = groups.getptr(p_group);
