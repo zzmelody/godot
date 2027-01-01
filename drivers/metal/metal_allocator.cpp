@@ -554,6 +554,15 @@ MetalBuffer MetalHeapAllocator::new_buffer(NS::UInteger p_length, MTL::ResourceO
 		for (uint32_t i = pool.recycled_buffers.size(); i > 0; --i) {
 			RecycledBuffer &entry = pool.recycled_buffers[i - 1];
 			if (entry.length == p_length && entry.options == heap_options) {
+#ifdef IOS_ENABLED
+				if (pool_index == POOL_SHARED_SMALL) {
+					const uint64_t epoch = idle_epoch.load(std::memory_order_relaxed);
+					if (epoch >= entry.recycle_epoch && epoch - entry.recycle_epoch >= RECYCLE_IDLE_EPOCHS) {
+						QAMetal::totals.late_hits++;
+						QAMetal::totals.max_hit_age = MAX(QAMetal::totals.max_hit_age, (uint32_t)(epoch - entry.recycle_epoch));
+					}
+				}
+#endif
 				MetalBuffer recycled = std::move(entry.buffer);
 				if (recycled.allocation.kind == MetalAllocation::Kind::POOL && recycled.allocation.block < pool.blocks.size()) {
 					Block &block = pool.blocks[recycled.allocation.block];
@@ -862,10 +871,22 @@ void MetalHeapAllocator::trim_idle(bool p_force) {
 				sole_recycled_block[p] = sole_idx;
 			}
 
+			uint64_t max_idle = recycle_idle_epochs;
+#ifdef IOS_ENABLED
+			// Small recurring uploads can be tens of frames apart. Reuse only
+			// exact matches in a small working set on still-active heaps. Never
+			// extend the life of a cache-only heap or defer a forced trim.
+			if (!p_force && !local_device && p == POOL_SHARED_SMALL && sole_recycled_block[p] == UINT32_MAX &&
+					pool.recycled_buffers.size() <= 16 && pool.recycled_bytes <= 8192) {
+				max_idle = 64;
+				QAMetal::totals.held = MAX(QAMetal::totals.held, (uint32_t)pool.recycled_buffers.size());
+				QAMetal::totals.held_bytes = MAX(QAMetal::totals.held_bytes, (uint32_t)pool.recycled_bytes);
+			}
+#endif
 			uint32_t write_idx = 0;
 			for (uint32_t i = 0; i < pool.recycled_buffers.size(); i++) {
 				RecycledBuffer &entry = pool.recycled_buffers[i];
-				if (p_force || (epoch >= entry.recycle_epoch && (epoch - entry.recycle_epoch) >= recycle_idle_epochs)) {
+				if (p_force || (epoch >= entry.recycle_epoch && (epoch - entry.recycle_epoch) >= max_idle)) {
 					if (entry.buffer.allocation.kind == MetalAllocation::Kind::POOL && entry.buffer.allocation.block < pool.blocks.size()) {
 						DEV_ASSERT(pool.blocks[entry.buffer.allocation.block].recycled_count > 0);
 						pool.blocks[entry.buffer.allocation.block].recycled_count--;

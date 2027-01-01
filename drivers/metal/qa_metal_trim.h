@@ -20,6 +20,10 @@ struct Totals {
 	uint64_t slowest = 0;
 	uint64_t slowest_length = 0;
 	uint32_t slowest_pool = 0;
+	uint32_t late_hits = 0;
+	uint32_t held = 0;
+	uint32_t held_bytes = 0;
+	uint32_t max_hit_age = 0;
 };
 inline thread_local Totals totals;
 inline thread_local uint32_t sequence = 0;
@@ -55,10 +59,10 @@ inline void consume(char (&r_label)[144]) {
 	const Totals t = totals;
 	totals = {};
 	auto us = [](uint64_t p_ns) { return static_cast<unsigned long long>((p_ns + 500) / 1000); };
-	std::snprintf(r_label, sizeof(r_label), "QA2/%u/%u/%u/%u/%u/%llu/%llu/%llu/%llu/%llu/%u/%llu",
+	std::snprintf(r_label, sizeof(r_label), "QA3/%u/%u/%u/%u/%u/%llu/%llu/%llu/%llu/%llu/%u/%llu/%u/%u/%u/%u",
 			++sequence, t.calls, t.forced, t.evicted, t.heaps, (unsigned long long)t.bytes,
 			us(t.trim_wall), us(t.trim_cpu), us(t.releases), us(t.slowest), t.slowest_pool,
-			(unsigned long long)t.slowest_length);
+			(unsigned long long)t.slowest_length, t.late_hits, t.held, t.held_bytes, t.max_hit_age);
 }
 } // namespace QAMetal
 #endif
