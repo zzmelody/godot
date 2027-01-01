@@ -50,6 +50,10 @@
 
 #include "rendering_device_driver_metal.h"
 
+#include <os/signpost.h>
+
+extern os_log_t LOG_DRIVER;
+
 #include "core/extension/gdextension_library_exit_guard.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
@@ -181,7 +185,10 @@ RenderingDeviceDriver::FencePollResult RenderingDeviceDriverMetal::native_call_w
 		missing.resolved_issue = IssueFact::NotIssued;
 		return missing;
 	}
+	const os_signpost_id_t qa_signpost_HostNativeWait = os_signpost_id_generate(LOG_DRIVER);
+	os_signpost_interval_begin(LOG_DRIVER, qa_signpost_HostNativeWait, "HostNativeWait");
 	command->waitUntilCompleted();
+	os_signpost_interval_end(LOG_DRIVER, qa_signpost_HostNativeWait, "HostNativeWait");
 	FencePollResult out;
 	{
 		MutexLock lock(completion_records_mutex);
@@ -412,7 +419,10 @@ void RenderingDeviceDriverMetal::drain_completion_records() {
 	// command-buffer wrappers and their scratch resources. live_refs keeps each
 	// record alive until both this drain and Metal's async completion handler finish.
 	for (CompletionRecord *record : records) {
+		const os_signpost_id_t qa_signpost_DrainRecord = os_signpost_id_generate(LOG_DRIVER);
+		os_signpost_interval_begin(LOG_DRIVER, qa_signpost_DrainRecord, "DrainRecord");
 		record->command_buffer->waitUntilCompleted();
+		os_signpost_interval_end(LOG_DRIVER, qa_signpost_DrainRecord, "DrainRecord");
 		publish_command_buffer_status(record, record->command_buffer.get());
 		release_completion_record(record);
 	}
@@ -9287,7 +9297,10 @@ Error RenderingDeviceDriverMetal::qualification_prepare_segment(QueueCallReport 
 	// waitUntilCompleted starves native_call_release indefinitely.
 	completion_records_mutex.unlock();
 	if (!p_nonblocking && !record->completed.load(std::memory_order_acquire)) {
+		const os_signpost_id_t qa_signpost_CopyQueueWait = os_signpost_id_generate(LOG_DRIVER);
+		os_signpost_interval_begin(LOG_DRIVER, qa_signpost_CopyQueueWait, "CopyQueueWait");
 		copy_queue_command_buffer.get()->waitUntilCompleted();
+		os_signpost_interval_end(LOG_DRIVER, qa_signpost_CopyQueueWait, "CopyQueueWait");
 		publish_command_buffer_status(record, copy_queue_command_buffer.get());
 	}
 	if (!record->completed.load(std::memory_order_acquire)) {

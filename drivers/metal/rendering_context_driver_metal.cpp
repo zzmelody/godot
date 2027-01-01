@@ -178,7 +178,10 @@ public:
 	CA::MetalDrawable *get_drawable() const {
 		if (drawable == nullptr) {
 			NativeDrainDiagnostic::Span drawable_trace("metal.next_drawable", uintptr_t(layer), uintptr_t(this), 0);
+			const os_signpost_id_t qa_signpost_NextDrawable = os_signpost_id_generate(LOG_DRIVER);
+			os_signpost_interval_begin(LOG_DRIVER, qa_signpost_NextDrawable, "NextDrawable");
 			drawable = layer->nextDrawable();
+			os_signpost_interval_end(LOG_DRIVER, qa_signpost_NextDrawable, "NextDrawable");
 			drawable_trace.state(uintptr_t(layer), uintptr_t(this), uintptr_t(drawable), 0, 0, 0);
 		}
 		return drawable;
@@ -409,7 +412,10 @@ public:
 		if (now >= target_time) {
 			target_time = now + 40'000; // Non-blocking ~25Hz live visual preview while rendering uncapped offscreen.
 			NativeDrainDiagnostic::Span drawable_trace("metal.offscreen_next_drawable", uintptr_t(this), uintptr_t(layer), rear, in_flight_count);
+			const os_signpost_id_t qa_signpost_PreviewDrawable = os_signpost_id_generate(LOG_DRIVER);
+			os_signpost_interval_begin(LOG_DRIVER, qa_signpost_PreviewDrawable, "PreviewDrawable");
 			CA::MetalDrawable *drawable = layer->nextDrawable();
+			os_signpost_interval_end(LOG_DRIVER, qa_signpost_PreviewDrawable, "PreviewDrawable");
 			drawable_trace.state(uintptr_t(this), uintptr_t(layer), rear, in_flight_count, uintptr_t(drawable), 0);
 			if (drawable != nullptr) {
 				drawables[rear] = drawable;

@@ -2476,6 +2476,10 @@ void MDCommandBuffer::_render_set_dirty_state() {
 
 	if (render.dirty.has_flag(RenderState::DIRTY_PIPELINE)) {
 		render.encoder->setRenderPipelineState(render.pipeline->state.get());
+		// First actually encoded pipeline is an anchor, not a breakdown of a mixed pass.
+		if (!render.encoder->label() && render.pipeline->shader && render.pipeline->shader->name.length()) {
+			render.encoder->setLabel(NS::String::string(render.pipeline->shader->name.get_data(), NS::UTF8StringEncoding));
+		}
 	}
 
 	if (render.dirty.has_flag(RenderState::DIRTY_VIEWPORT)) {
@@ -3276,6 +3280,10 @@ void MDCommandBuffer::_compute_set_dirty_state() {
 			compute.barrier_since_last_compute_write = true;
 		}
 		compute.encoder->setComputePipelineState(compute.pipeline->state.get());
+		// First actually encoded pipeline is an anchor, not a breakdown of a mixed pass.
+		if (!compute.encoder->label() && compute.pipeline->shader && compute.pipeline->shader->name.length()) {
+			compute.encoder->setLabel(NS::String::string(compute.pipeline->shader->name.get_data(), NS::UTF8StringEncoding));
+		}
 	}
 
 	_compute_bind_uniform_sets();

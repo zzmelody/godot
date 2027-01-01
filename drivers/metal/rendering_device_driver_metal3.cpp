@@ -30,6 +30,10 @@
 
 #include "rendering_device_driver_metal3.h"
 
+#include <os/signpost.h>
+
+extern os_log_t LOG_DRIVER;
+
 #include "core/config/project_settings.h"
 #include "core/os/os.h"
 #include "core/string/ustring.h"
@@ -180,7 +184,10 @@ RenderingDeviceDriver::FencePollResult RenderingDeviceDriverMetal::fence_wait_ob
 		return out;
 	}
 	for (CompletionRecord *record : fence->completion_records) {
+		const os_signpost_id_t qa_signpost_FrameFenceWait = os_signpost_id_generate(LOG_DRIVER);
+		os_signpost_interval_begin(LOG_DRIVER, qa_signpost_FrameFenceWait, "FrameFenceWait");
 		record->command_buffer->waitUntilCompleted();
+		os_signpost_interval_end(LOG_DRIVER, qa_signpost_FrameFenceWait, "FrameFenceWait");
 		publish_command_buffer_status(record, record->command_buffer.get());
 	}
 	return fence_poll(p_fence, p_expected_submission_serial);
@@ -205,7 +212,10 @@ void RenderingDeviceDriverMetal::fence_free(FenceID p_fence) {
 	if (!fence->completion_records.is_empty()) {
 		for (CompletionRecord *record : fence->completion_records) {
 			if (record && record->command_buffer) {
+				const os_signpost_id_t qa_signpost_ReleaseFence = os_signpost_id_generate(LOG_DRIVER);
+				os_signpost_interval_begin(LOG_DRIVER, qa_signpost_ReleaseFence, "ReleaseFence");
 				record->command_buffer->waitUntilCompleted();
+				os_signpost_interval_end(LOG_DRIVER, qa_signpost_ReleaseFence, "ReleaseFence");
 				publish_command_buffer_status(record, record->command_buffer.get());
 			}
 		}
