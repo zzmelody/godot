@@ -197,6 +197,10 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 		}
 	}
 	GodotProfileZoneGroupedFirst(_profile_zone, "rasterizer->begin_frame");
+	ANDROID_STAGE_FIRST(_profile_zone, "rasterizer->begin_frame");
+#if defined(ANDROID_ENABLED)
+	set_print_gpu_profile(true);
+#endif
 	RSG::rasterizer->begin_frame(frame_step);
 
 	TIMESTAMP_BEGIN()
@@ -207,6 +211,7 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 
 #ifndef XR_DISABLED
 	GodotProfileZoneGrouped(_profile_zone, "xr_server->pre_render");
+	ANDROID_STAGE_NEXT(_profile_zone, "xr_server->pre_render");
 	XRServer *xr_server = XRServer::get_singleton();
 	if (xr_server != nullptr) {
 		// Let XR server know we're about to render a frame.
@@ -215,8 +220,10 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 #endif // XR_DISABLED
 
 	GodotProfileZoneGrouped(_profile_zone, "scene->update");
+	ANDROID_STAGE_NEXT(_profile_zone, "scene->update");
 	RSG::scene->update(); //update scenes stuff before updating instances
 	GodotProfileZoneGrouped(_profile_zone, "canvas->update");
+	ANDROID_STAGE_NEXT(_profile_zone, "canvas->update");
 	RSG::canvas->update();
 #if defined(TESTS_ENABLED) && defined(MODULE_SKINNED_MESH_CAPTURE_TESTS_ENABLED)
 	RenderCaptureTestHooks::observe_phase(RSG::rasterizer->get_frame_number(), false);
@@ -228,18 +235,22 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 	frame_setup_time = double(OS::get_singleton()->get_ticks_usec() - time_usec) / 1000.0;
 
 	GodotProfileZoneGrouped(_profile_zone, "particles_storage->update_particles");
+	ANDROID_STAGE_NEXT(_profile_zone, "particles_storage->update_particles");
 	RSG::particles_storage->update_particles(); //need to be done after instances are updated (colliders and particle transforms), and colliders are rendered
 
 	GodotProfileZoneGrouped(_profile_zone, "scene->render_probes");
+	ANDROID_STAGE_NEXT(_profile_zone, "scene->render_probes");
 	RSG::scene->render_probes();
 
 	GodotProfileZoneGrouped(_profile_zone, "viewport->draw_viewports");
+	ANDROID_STAGE_NEXT(_profile_zone, "viewport->draw_viewports");
 	RSG::viewport->draw_viewports(p_swap_buffers);
 	// Deliver retained camera sources only after every viewport render stack has
 	// returned. A protected extension entry may close its original viewport.
 	RSG::viewport->drain_camera_source_observers();
 
 	GodotProfileZoneGrouped(_profile_zone, "canvas_render->update");
+	ANDROID_STAGE_NEXT(_profile_zone, "canvas_render->update");
 	RSG::canvas_render->update();
 #if defined(TESTS_ENABLED) && defined(MODULE_SKINNED_MESH_CAPTURE_TESTS_ENABLED)
 	RenderCaptureTestHooks::observe_phase(RSG::rasterizer->get_frame_number(), true);
@@ -248,6 +259,7 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 #endif
 
 	GodotProfileZoneGrouped(_profile_zone, "rasterizer->end_frame");
+	ANDROID_STAGE_NEXT(_profile_zone, "rasterizer->end_frame");
 	RSG::rasterizer->end_frame(p_swap_buffers);
 
 #ifndef XR_DISABLED
@@ -259,10 +271,12 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 #endif // XR_DISABLED
 
 	GodotProfileZoneGrouped(_profile_zone, "update_visibility_notifiers");
+	ANDROID_STAGE_NEXT(_profile_zone, "update_visibility_notifiers");
 	RSG::canvas->update_visibility_notifiers();
 	RSG::scene->update_visibility_notifiers();
 
 	GodotProfileZoneGrouped(_profile_zone, "post_draw_steps");
+	ANDROID_STAGE_NEXT(_profile_zone, "post_draw_steps");
 	if (create_thread) {
 		callable_mp(this, &RenderingServerDefault::_run_post_draw_steps).call_deferred();
 	} else {
@@ -271,6 +285,7 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 
 	if (RSG::utilities->get_captured_timestamps_count()) {
 		GodotProfileZoneGrouped(_profile_zone, "frame_profile");
+		ANDROID_STAGE_NEXT(_profile_zone, "frame_profile");
 		Vector<RenderingServerTypes::FrameProfileArea> new_profile;
 		if (RSG::utilities->capturing_timestamps) {
 			new_profile.resize(RSG::utilities->get_captured_timestamps_count());
@@ -302,6 +317,7 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 
 	if (print_gpu_profile) {
 		GodotProfileZoneGrouped(_profile_zone, "gpu_profile");
+		ANDROID_STAGE_NEXT(_profile_zone, "gpu_profile");
 		if (print_frame_profile_ticks_from == 0) {
 			print_frame_profile_ticks_from = OS::get_singleton()->get_ticks_usec();
 		}
@@ -338,6 +354,16 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 					print_line("\t-" + E.key + ": " + rtos(time) + "ms");
 				}
 			}
+#if defined(ANDROID_ENABLED)
+			// Per-pass GPU sums from the renderer's existing timestamp pairs.
+			String report;
+			for (const KeyValue<String, float> &E : print_gpu_profile_task_time) {
+				if (E.value > 0 && !E.key.begins_with("vp_")) {
+					report += E.key + "=" + itos(int64_t(E.value * 1000.0)) + "|";
+				}
+			}
+			__android_log_print(ANDROID_LOG_INFO, "godot", "StageGPU %u %s", unsigned(print_frame_profile_frame_count), report.utf8().get_data());
+#endif
 			print_gpu_profile_task_time.clear();
 			print_frame_profile_ticks_from = OS::get_singleton()->get_ticks_usec();
 			print_frame_profile_frame_count = 0;
@@ -345,6 +371,7 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 	}
 
 	GodotProfileZoneGrouped(_profile_zone, "memory_info");
+	ANDROID_STAGE_NEXT(_profile_zone, "memory_info");
 	RSG::utilities->update_memory_info();
 }
 
