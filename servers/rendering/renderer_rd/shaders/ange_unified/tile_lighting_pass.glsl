@@ -1093,8 +1093,15 @@ void main() {
 #if !defined(TILE_PASS_LOCAL) && !defined(TILE_PASS_INDIRECT)
 	// 1. Directional Lights + D32_SFLOAT 2048^2 PCSS Variable-Penumbra Shadows + Screen-Space Contact Shadows:
 	uint dir_count = sc_directional_lights(scene_data.directional_light_count);
+	// A zero dynamic bound makes this true only for SHADER_COUNT_SINGLE.
+	// Give that specialization a constant exit at every loop back-edge so the
+	// shadow and BRDF code can use a literal light index even with dont_unroll.
+	bool single_directional = sc_directional_lights(0u) == 1u;
 	[[dont_unroll]] for (uint i = 0u; i < dir_count; i++) {
 		if ((check_receiver_mask && (directional_lights.data[i].mask & receiver_mask) == 0u) || directional_lights.data[i].energy == 0.0) {
+			if (single_directional) {
+				break;
+			}
 			continue;
 		}
 		// DirectionalLightData.direction is pre-normalized in LightStorage::update_light_buffers.
@@ -1104,6 +1111,9 @@ void main() {
 		// These two BRDFs have zero response outside the finite light's hemisphere.
 		// Characters and two-sided materials also receive wrapped or transmitted light.
 		if (one_sided && dot(N, L_h) + L_size_A <= half(0.0)) {
+			if (single_directional) {
+				break;
+			}
 			continue;
 		}
 		float shadow = 1.0;
@@ -1142,6 +1152,9 @@ void main() {
 					shading_model, albedo, roughness, r_clamped_px, alpha_px, metallic, f0, f90_px,
 					ndotv_brdf, fdv_s5_px, kc_ev_clamped, have_kc_ev, kc_prefactor_px, have_kc_prefactor, g1.b, g2.g, g2.b,
 					diffuse_light, direct_specular_light);
+		}
+		if (single_directional) {
+			break;
 		}
 	}
 #endif // !TILE_PASS_LOCAL
