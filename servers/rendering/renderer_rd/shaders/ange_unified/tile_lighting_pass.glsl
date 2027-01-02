@@ -1093,9 +1093,7 @@ void main() {
 #if !defined(TILE_PASS_LOCAL) && !defined(TILE_PASS_INDIRECT)
 	// 1. Directional Lights + D32_SFLOAT 2048^2 PCSS Variable-Penumbra Shadows + Screen-Space Contact Shadows:
 	uint dir_count = sc_directional_lights(scene_data.directional_light_count);
-	[[dont_unroll]] for (uint light_index = 0u; light_index < dir_count; light_index++) {
-		// Expose the literal index without changing loop termination or the dynamic light order.
-		uint i = dir_count == 1u ? 0u : light_index;
+	[[dont_unroll]] for (uint i = 0u; i < dir_count; i++) {
 		if ((check_receiver_mask && (directional_lights.data[i].mask & receiver_mask) == 0u) || directional_lights.data[i].energy == 0.0) {
 			continue;
 		}
