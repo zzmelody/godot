@@ -167,82 +167,6 @@ void RenderingServerDefault::request_frame_drawn_callback(const Callable &p_call
 	frame_drawn_callbacks.push_back(p_callable);
 }
 
-#if defined(__ANDROID__)
-#include <android/trace.h>
-#include <cstdio>
-
-// Temporary QA capture. Read retired slots, never wait on the GPU.
-namespace D25Sample {
-static thread_local RenderingDevice *rd = nullptr;
-static thread_local unsigned seq = 0;
-static thread_local bool detail = false;
-
-static void record(unsigned point) {
-	char name[44];
-	const int n = std::snprintf(name, sizeof(name), "D25/%u/%c/%u", seq, detail ? 'B' : 'A', point);
-	if (n > 0 && static_cast<unsigned>(n) < sizeof(name)) {
-		rd->capture_timestamp(name);
-	}
-}
-
-void boundary(unsigned point) {
-	if (rd && detail) {
-		record(point);
-	}
-}
-
-static void begin(bool disabled) {
-	rd = nullptr;
-	detail = false;
-	if (disabled || !ATrace_isEnabled()) {
-		return;
-	}
-	rd = RenderingDevice::get_singleton();
-	if (!rd) {
-		return;
-	}
-	static thread_local uint64_t last_frame = ~uint64_t(0);
-	const uint64_t frame = rd->get_captured_timestamps_frame();
-	if (frame != last_frame) {
-		last_frame = frame;
-		const unsigned count = rd->get_captured_timestamps_count();
-		for (unsigned i = 0; i < count; ++i) {
-			const String name = rd->get_captured_timestamp_name(i);
-			if (!name.begins_with("D25/")) {
-				continue;
-			}
-			char text[124];
-			const int n = std::snprintf(text, sizeof(text), "D25 %llu %u %llu %llu %s",
-					static_cast<unsigned long long>(frame), i,
-					static_cast<unsigned long long>(rd->get_captured_timestamp_gpu_time(i)),
-					static_cast<unsigned long long>(rd->get_captured_timestamp_cpu_time(i)),
-					name.utf8().get_data());
-			if (n > 0 && static_cast<unsigned>(n) < sizeof(text)) {
-				ATrace_beginSection(text);
-				ATrace_endSection();
-			}
-		}
-	}
-	static thread_local unsigned next = 0;
-	seq = next++;
-	detail = ((0x6996u >> (seq & 15u)) & 1u) != 0;
-	char start[44];
-	std::snprintf(start, sizeof(start), "D25Issue %u %c", seq, detail ? 'B' : 'A');
-	ATrace_beginSection(start);
-	ATrace_endSection();
-	record(0);
-}
-
-static void end() {
-	if (rd) {
-		record(15);
-		rd = nullptr;
-		detail = false;
-	}
-}
-} // namespace D25Sample
-#endif
-
 void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 	if (RenderingDevice *device = RenderingDevice::get_singleton()) {
 		if (device->has_pending_production_frame_maintenance()) {
@@ -279,9 +203,6 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 
 	uint64_t time_usec = OS::get_singleton()->get_ticks_usec();
 
-#if defined(__ANDROID__)
-	D25Sample::begin(RSG::utilities->capturing_timestamps);
-#endif
 	RENDER_TIMESTAMP("Prepare Render Frame");
 
 #ifndef XR_DISABLED
@@ -312,9 +233,6 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 	GodotProfileZoneGrouped(_profile_zone, "scene->render_probes");
 	RSG::scene->render_probes();
 
-#if defined(__ANDROID__)
-	D25Sample::boundary(1);
-#endif
 	GodotProfileZoneGrouped(_profile_zone, "viewport->draw_viewports");
 	RSG::viewport->draw_viewports(p_swap_buffers);
 	// Deliver retained camera sources only after every viewport render stack has
@@ -329,9 +247,6 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 	RenderCaptureTestHooks::retirement_pump();
 #endif
 
-#if defined(__ANDROID__)
-	D25Sample::end();
-#endif
 	GodotProfileZoneGrouped(_profile_zone, "rasterizer->end_frame");
 	RSG::rasterizer->end_frame(p_swap_buffers);
 
