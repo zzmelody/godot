@@ -60,6 +60,11 @@
 #include "modules/texture_streaming/texture_streaming.h"
 #endif
 
+#if defined(__ANDROID__)
+namespace D25Sample {
+void boundary(unsigned point);
+}
+#endif
 using namespace RendererSceneRenderImplementation;
 
 RendererRD::ForwardID RenderAngeUnified::ForwardIDStorageUnified::allocate_forward_id(RendererRD::ForwardIDType p_type) {
@@ -1330,6 +1335,11 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 	rb->set_velocity_static_cleared(false);
 	rb->set_reactive_mask_empty(false);
 	const bool is_reflection_probe = p_render_data->reflection_probe.is_valid();
+#if defined(__ANDROID__)
+	if (!is_reflection_probe) {
+		D25Sample::boundary(2);
+	}
+#endif
 	if (is_reflection_probe) {
 		directional_cache.invalidate();
 	}
@@ -1590,6 +1600,11 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 		}
 	}
 
+#if defined(__ANDROID__)
+	if (!is_reflection_probe) {
+		D25Sample::boundary(3);
+	}
+#endif
 	RENDER_TIMESTAMP("Unified PreOpaque");
 	_process_compositor_effects(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_OPAQUE, p_render_data);
 	RENDER_TIMESTAMP("Unified AerialPerspective");
@@ -1810,6 +1825,11 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 			world_voxels.update_boundary(scene_state.uniform_buffers._get(0u), ambient_map, next_map.is_valid() ? next_map : ambient_map);
 		}
 	}
+#if defined(__ANDROID__)
+	if (!is_reflection_probe) {
+		D25Sample::boundary(4);
+	}
+#endif
 	RENDER_TIMESTAMP("Unified: Shadows & GI");
 	// Retain the already allocated full chain while visible water uses the
 	// fused route. GI can keep its inputs without reallocating on recovery.
@@ -1818,6 +1838,11 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 	const TileLightFeatures tile_lights = _build_unified_lighting_and_shadows(p_render_data, rb_data, is_reflection_probe, p_default_bg_color, quality.sky_reflections ? flat_reflection : Color(), water_pyramid || keep_water_layout,
 			!use_msaa && !is_multiview && (water_count > 0 || camera_in_water), measure_water || RSG::utilities->capturing_timestamps);
 
+#if defined(__ANDROID__)
+	if (!is_reflection_probe) {
+		D25Sample::boundary(5);
+	}
+#endif
 	RENDER_TIMESTAMP("Unified NearVolumetricFog");
 	if (!is_reflection_probe && rb_data.is_valid() && NearVolumetricFog::mode(rb.ptr())) {
 		NearVolumetricFog::Inputs inputs{ zbin_light_grid, hybrid_gi.get_irradiance_l0_texture(), current_screen_gi.quarter_depth, current_prev_depth_tex };
@@ -2467,6 +2492,11 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 	} else {
 		// Primary Unified On-Chip Multi-Subpass Pipeline (with native 5-subpass FloraTileVis fusion when active):
 
+#if defined(__ANDROID__)
+		if (!is_reflection_probe) {
+			D25Sample::boundary(6);
+		}
+#endif
 		RENDER_TIMESTAMP(use_flora_tile_vis && !flora_desktop_compute ? "Unified Main5" : "Unified Main");
 		static const bool profile = OS::get_singleton()->get_environment("ANGE_GPU_PASS_PROFILE") == "1";
 		const char *pass_profile = use_flora_tile_vis && !flora_desktop_compute ? "UnifiedMain5" : "UnifiedMain";
@@ -3118,6 +3148,11 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 			rb->get_flora_subpass_vis_callback().call(int64_t(draw_list), int64_t(main_fb_fmt), int64_t(RD::get_singleton()->draw_list_get_current_pass()), p_render_data);
 			RD::get_singleton()->draw_command_end_label();
 			RD::get_singleton()->draw_list_end();
+#if defined(__ANDROID__)
+			if (!is_reflection_probe) {
+				D25Sample::boundary(7);
+			}
+#endif
 			if (profile) {
 				RD::get_singleton()->capture_timestamp(String(pass_profile) + "/end");
 			}
@@ -3242,6 +3277,11 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 			if (!separate_transparents) {
 				dispatch_late_particle_collision_phase(RD::get_singleton(), p_render_data, is_reflection_probe, false);
 			}
+#if defined(__ANDROID__)
+			if (!is_reflection_probe) {
+				D25Sample::boundary(7);
+			}
+#endif
 			if (profile) {
 				RD::get_singleton()->capture_timestamp(String(pass_profile) + "/end");
 			}
@@ -3393,6 +3433,11 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 	}
 
 	// At this point opaque color (including its MSAA resolve) is available to effects and refractive materials.
+#if defined(__ANDROID__)
+	if (!is_reflection_probe) {
+		D25Sample::boundary(8);
+	}
+#endif
 	RENDER_TIMESTAMP("Unified PreTransparent & Copies");
 	// Post-Translucency Distortion: materials with render_priority >= 100 reading SCREEN_TEXTURE
 	// defer the screen copy until after render_priority < 100 translucent draws (including flushed
@@ -3593,6 +3638,11 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 		RID empty_mask = empty_reactive ? RendererRD::MobileTAAU::reactive_mask(rb) : RID();
 		const bool reuse_clear = empty_mask.is_valid() && empty_mask == rb_data->cleared_reactive_mask;
 		if (!reuse_clear && (using_engine_taau || has_alpha)) {
+#if defined(__ANDROID__)
+			if (!is_reflection_probe) {
+				D25Sample::boundary(9);
+			}
+#endif
 			RENDER_TIMESTAMP("Unified: Transparents+Reactive");
 			RID fb = using_engine_taau ? RendererRD::MobileTAAU::reactive_framebuffer(rb, resolve_depth) : rb_data->get_single_forward_fb(resolve_depth);
 			RD::FramebufferFormatID fb_fmt = RD::get_singleton()->framebuffer_get_format(fb);
@@ -4362,6 +4412,11 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 	}
 
 	if (!is_reflection_probe && rb_data.is_valid()) {
+#if defined(__ANDROID__)
+		if (!is_reflection_probe) {
+			D25Sample::boundary(10);
+		}
+#endif
 		RENDER_TIMESTAMP("PostProcess & Tonemap");
 		if (ce_has_post_transparent) {
 			_process_compositor_effects(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_TRANSPARENT, p_render_data);
@@ -4415,6 +4470,11 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 		RD::get_singleton()->texture_preserve_depth(rb->get_depth_texture());
 	}
 	_render_buffers_debug_draw(p_render_data);
+#if defined(__ANDROID__)
+	if (!is_reflection_probe) {
+		D25Sample::boundary(11);
+	}
+#endif
 	RENDER_TIMESTAMP("Unified Scene End");
 	if (measure_water) {
 		RD::get_singleton()->capture_timestamp(SNAME("Water budget frame end"));
