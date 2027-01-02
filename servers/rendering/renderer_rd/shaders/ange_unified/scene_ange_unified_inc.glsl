@@ -550,6 +550,9 @@ const uint TILE_WATER_SHAFTS_PRECOMPUTED = 1u << 23;
 const uint TILE_CAMERA_WATER_SUBMERGED = 1u << 24;
 const uint TILE_ORTHO_CAMERA = 1u << 25;
 const uint TILE_FOG_DEBUG = 1u << 26;
+#ifdef TILE_PASS_DIR
+const uint TILE_DIR_SHORT_ATLAS = 1u << 27;
+#endif
 layout(constant_id = 4) const uint tile_view_features = 0x7FFE2Fu;
 
 bool ange_lighting_disabled(uint mask) {
