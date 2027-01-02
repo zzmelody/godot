@@ -60,6 +60,67 @@
 #include "modules/texture_streaming/texture_streaming.h"
 #endif
 
+#if defined(__ANDROID__)
+#include <android/trace.h>
+#include <cstdio>
+namespace {
+// QA only. Query completed frame slots. No GPU sync or timestamps inside the tile pass.
+struct RRDirectionalTrace {
+ RD *rd;
+ bool active = false;
+ bool original = false;
+ unsigned slot = 0;
+ unsigned queued = 0;
+ unsigned issued = 0;
+ unsigned variant = ~0u;
+ unsigned signature = 0;
+ explicit RRDirectionalTrace(RD *p_rd, bool disabled) : rd(p_rd) {
+  if (disabled || !ATrace_isEnabled()) {
+   return;
+  }
+  static thread_local uint64_t last_slot = ~uint64_t(0);
+  static thread_local unsigned serial = 0;
+  const uint64_t frame = rd->get_captured_timestamps_frame();
+  if (frame != last_slot) {
+   last_slot = frame;
+   const unsigned count = rd->get_captured_timestamps_count();
+   for (unsigned i = 0; i < count; ++i) {
+    const String name = rd->get_captured_timestamp_name(i);
+    if (!name.begins_with("D22/")) {
+     continue;
+    }
+    char label[124];
+    int n = std::snprintf(label, sizeof(label), "D22 %llu %u %llu %llu %s",
+       static_cast<unsigned long long>(frame), i,
+       static_cast<unsigned long long>(rd->get_captured_timestamp_gpu_time(i)),
+       static_cast<unsigned long long>(rd->get_captured_timestamp_cpu_time(i)),
+       name.utf8().get_data());
+    if (n > 0 && static_cast<size_t>(n) < sizeof(label)) {
+     ATrace_beginSection(label);
+     ATrace_endSection();
+    }
+   }
+  }
+  active = true;
+  slot = serial++;
+  original = ((0xf00f0ff0u >> (slot & 31u)) & 1u) == 0u;
+  ATrace_beginSection(original ? "D22IssueA" : "D22IssueB");
+  ATrace_endSection();
+  char start[32];
+  std::snprintf(start, sizeof(start), "D22/%c/%u", original ? 'A' : 'B', slot);
+  rd->capture_timestamp(start);
+ }
+ void finish() const {
+  if (active) {
+   char end[56];
+   std::snprintf(end, sizeof(end), "D22/E/%u/%u/%u/%u/%08x", slot, queued, issued, variant, signature);
+   rd->capture_timestamp(end);
+  }
+ }
+};
+} // namespace
+#endif
+
 using namespace RendererSceneRenderImplementation;
 
 RendererRD::ForwardID RenderAngeUnified::ForwardIDStorageUnified::allocate_forward_id(RendererRD::ForwardIDType p_type) {
@@ -2473,6 +2534,9 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 		if (profile) {
 			RD::get_singleton()->capture_timestamp(String(pass_profile) + "/begin");
 		}
+#if defined(__ANDROID__)
+		RRDirectionalTrace rr22(RD::get_singleton(), profile || is_reflection_probe || measure_water || RSG::utilities->capturing_timestamps);
+#endif
 		uint32_t fog_subpass_mode = TILE_FOG_SUBPASS_NONE;
 		if (tile_fog_mode == AngeGpuDriverQuirks::TILE_FOG_METAL_FBFETCH) {
 			fog_subpass_mode = TILE_FOG_SUBPASS_METAL_FBFETCH;
@@ -2815,6 +2879,16 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 				p_key.spec_packed_0 = p_spec.packed_0;
 				p_key.spec_packed_1 = p_spec.packed_1;
 				p_key.spec_packed_2 = p_spec.packed_2;
+#if defined(__ANDROID__)
+				if (rr22.active && (p_key.variant < TILE_SHADER_LOCAL_FIRST ||
+						(p_key.variant >= TILE_SHADER_DIR_FIRST && p_key.variant < TILE_SHADER_FOG)) &&
+						p_spec.directional_lights == SceneShaderAngeUnified::SHADER_COUNT_SINGLE) {
+					++rr22.queued;
+					rr22.variant = p_key.variant;
+					rr22.signature = TilePipelineKey::hash(p_key);
+					p_key.rr_reference = rr22.original;
+				}
+#endif
 				tile_draws.push_back(p_key);
 			};
 
@@ -3057,7 +3131,7 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 				const RID shader = job->shader;
 				const RID pipeline = tile_pipeline_tasks.get_pipeline(*job, job->id, true, RSE::PIPELINE_SOURCE_SPECIALIZATION);
 				ERR_CONTINUE(pipeline.is_null());
-				const RID base_set = _get_tile_base_uniform_set(p_key.variant, shader);
+				const RID base_set = _get_tile_base_uniform_set(p_key.shader_slot(), shader);
 				const bool is_fog_compose_draw = (p_key.variant == TILE_SHADER_FOG_COMPOSE || p_key.variant == TILE_SHADER_FOG_WATER_COMPOSE);
 				const bool uses_dir_shadow = ((p_key.variant < TILE_SHADER_LOCAL_FIRST || (p_key.variant >= TILE_SHADER_DIR_FIRST && p_key.variant < TILE_SHADER_FOG)) && p_render_data->directional_light_count > 0);
 				const RID rp_set = resolve_main_rp_uset(shader, RENDER_LIST_OPAQUE, uses_dir_shadow);
@@ -3088,6 +3162,11 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 					rd->draw_list_enable_scissor(draw_list, zbin_light_grid.get_light_pixel_rect());
 				}
 				rd->draw_list_draw(draw_list, false, 1u, 3u);
+#if defined(__ANDROID__)
+				if (rr22.active && rr22.variant == p_key.variant && p_key.rr_reference == rr22.original) {
+					++rr22.issued;
+				}
+#endif
 				if (scissor) {
 					rd->draw_list_disable_scissor(draw_list);
 				}
@@ -3118,6 +3197,9 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 			rb->get_flora_subpass_vis_callback().call(int64_t(draw_list), int64_t(main_fb_fmt), int64_t(RD::get_singleton()->draw_list_get_current_pass()), p_render_data);
 			RD::get_singleton()->draw_command_end_label();
 			RD::get_singleton()->draw_list_end();
+#if defined(__ANDROID__)
+			rr22.finish();
+#endif
 			if (profile) {
 				RD::get_singleton()->capture_timestamp(String(pass_profile) + "/end");
 			}
@@ -3242,6 +3324,9 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 			if (!separate_transparents) {
 				dispatch_late_particle_collision_phase(RD::get_singleton(), p_render_data, is_reflection_probe, false);
 			}
+#if defined(__ANDROID__)
+			rr22.finish();
+#endif
 			if (profile) {
 				RD::get_singleton()->capture_timestamp(String(pass_profile) + "/end");
 			}
@@ -4854,6 +4939,15 @@ void RenderAngeUnified::_ensure_tile_lighting_shader() {
 		tile_variants.write[TILE_SHADER_FOG] = ShaderRD::VariantDefine(int(TILE_SHADER_FOG), fp16_def + "\n#define TILE_NATIVE_FOG\n#define TILE_PASS_FOG\n", false);
 		tile_variants.write[TILE_SHADER_FOG_COMPOSE] = ShaderRD::VariantDefine(int(TILE_SHADER_FOG_COMPOSE), fp16_def + "\n#define TILE_NATIVE_FOG\n#define TILE_PASS_FOG_COMPOSE\n", false);
 		tile_variants.write[TILE_SHADER_FOG_WATER_COMPOSE] = ShaderRD::VariantDefine(int(TILE_SHADER_FOG_WATER_COMPOSE), fp16_def + "\n#define TILE_NATIVE_FOG\n#define TILE_PASS_FOG_COMPOSE\n#define TILE_PASS_CAMERA_WATER\n", false);
+#if defined(__ANDROID__)
+		// Register lazy groups, preserving the same define order and dynamic buffer policy.
+		for (uint32_t v = 0; v < TILE_SHADER_CLEAN_VARIANTS; ++v) {
+			const auto &prior = tile_variants[v];
+			const String text = String::utf8(prior.text.get_data()) + "\n#define RR22_ORIGINAL\n";
+			const uint32_t dst = v + TILE_SHADER_CLEAN_VARIANTS;
+			tile_variants.write[dst] = ShaderRD::VariantDefine(int(dst), text, false, prior.use_dynamic_buffers);
+		}
+#endif
 		tile_lighting_shader.initialize(tile_variants, tile_lighting_base_defines, imm, dyn_bufs);
 		tile_lighting_shader_initialized = true;
 	}

@@ -776,7 +776,7 @@ void RenderAngeUnified::_request_tile_lighting_pipeline(const TilePipelineKey &p
 	if (tile_lighting_pipelines.has(p_key)) {
 		return;
 	}
-	const RID shader = _get_tile_lighting_shader(p_key.variant);
+	const RID shader = _get_tile_lighting_shader(p_key.shader_slot());
 	ERR_FAIL_COND(shader.is_null());
 	const TilePipelineJob job = { p_key, shader, tile_lighting_pipelines.size() + 1u };
 	tile_lighting_pipelines.insert(p_key, job);

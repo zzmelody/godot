@@ -191,7 +191,12 @@ private:
 		TILE_SHADER_FOG = TILE_SHADER_DIR_MRT_FIRST + 2,
 		TILE_SHADER_FOG_COMPOSE = TILE_SHADER_FOG + 1,
 		TILE_SHADER_FOG_WATER_COMPOSE = TILE_SHADER_FOG_COMPOSE + 1,
-		TILE_SHADER_VARIANT_MAX = TILE_SHADER_FOG_WATER_COMPOSE + 1,
+		TILE_SHADER_CLEAN_VARIANTS = TILE_SHADER_FOG_WATER_COMPOSE + 1,
+#if defined(__ANDROID__)
+		TILE_SHADER_VARIANT_MAX = TILE_SHADER_CLEAN_VARIANTS * 2,
+#else
+		TILE_SHADER_VARIANT_MAX = TILE_SHADER_CLEAN_VARIANTS,
+#endif
 	};
 
 	enum TileFogSubpassMode : uint32_t {
@@ -227,18 +232,23 @@ private:
 		float spec_packed_2 = 1.0f;
 		bool has_compact_attachment = false;
 		bool preserve_alpha = false;
+		bool rr_reference = false;
+
+		uint32_t shader_slot() const {
+			return variant + (rr_reference ? TILE_SHADER_CLEAN_VARIANTS : 0u);
+		}
 
 		bool operator==(const TilePipelineKey &p_other) const {
 			return fb_format == p_other.fb_format && subpass == p_other.subpass && variant == p_other.variant &&
 					view_features == p_other.view_features && spec_packed_0 == p_other.spec_packed_0 &&
 					spec_packed_1 == p_other.spec_packed_1 && spec_packed_2 == p_other.spec_packed_2 &&
-					has_compact_attachment == p_other.has_compact_attachment && preserve_alpha == p_other.preserve_alpha;
+					has_compact_attachment == p_other.has_compact_attachment && preserve_alpha == p_other.preserve_alpha && rr_reference == p_other.rr_reference;
 		}
 
 		static uint32_t hash(const TilePipelineKey &p_key) {
 			uint32_t h = hash_murmur3_one_64(p_key.fb_format);
 			h = hash_murmur3_one_32(p_key.subpass, h);
-			h = hash_murmur3_one_32(p_key.variant, h);
+			h = hash_murmur3_one_32(p_key.shader_slot(), h);
 			h = hash_murmur3_one_32(p_key.view_features, h);
 			h = hash_murmur3_one_32(p_key.spec_packed_0, h);
 			h = hash_murmur3_one_32(p_key.spec_packed_1, h);
