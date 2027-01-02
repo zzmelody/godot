@@ -227,12 +227,14 @@ private:
 		float spec_packed_2 = 1.0f;
 		bool has_compact_attachment = false;
 		bool preserve_alpha = false;
+		bool short_shadow_atlas = false;
 
 		bool operator==(const TilePipelineKey &p_other) const {
 			return fb_format == p_other.fb_format && subpass == p_other.subpass && variant == p_other.variant &&
 					view_features == p_other.view_features && spec_packed_0 == p_other.spec_packed_0 &&
 					spec_packed_1 == p_other.spec_packed_1 && spec_packed_2 == p_other.spec_packed_2 &&
-					has_compact_attachment == p_other.has_compact_attachment && preserve_alpha == p_other.preserve_alpha;
+					has_compact_attachment == p_other.has_compact_attachment && preserve_alpha == p_other.preserve_alpha &&
+					short_shadow_atlas == p_other.short_shadow_atlas;
 		}
 
 		static uint32_t hash(const TilePipelineKey &p_key) {
@@ -245,6 +247,7 @@ private:
 			h = hash_murmur3_one_float(p_key.spec_packed_2, h);
 			h = hash_murmur3_one_32(p_key.has_compact_attachment, h);
 			h = hash_murmur3_one_32(p_key.preserve_alpha, h);
+			h = hash_murmur3_one_32(p_key.short_shadow_atlas, h);
 			return hash_fmix32(h);
 		}
 	};

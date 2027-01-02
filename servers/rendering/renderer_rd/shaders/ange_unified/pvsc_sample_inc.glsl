@@ -24,6 +24,15 @@ const vec2 kAngeVogel16[16] = vec2[16](
 		vec2(0.104540, 0.946233),
 		vec2(-0.768104, -0.606438));
 
+// Removing unreachable matrices must not change how the second cascade is filtered.
+#ifdef TILE_PASS_DIR
+bool ange_uses_short_shadow_atlas() {
+	return sc_at_most_two_shadow_cascades() || tile_short_shadow_atlas;
+}
+#else
+#define ange_uses_short_shadow_atlas sc_at_most_two_shadow_cascades
+#endif
+
 float ange_sample_directional_pcss(
 		texture2D shadow_tex,
 		vec3 coord,
@@ -44,7 +53,7 @@ float ange_sample_directional_pcss(
 	// because unused cascade slots are zeroed for 1- and 2-split directional lights.
 	vec2 tile_min = vec2(0.0);
 	vec2 tile_max = vec2(1.0);
-	bool four_cascades = !sc_at_most_two_shadow_cascades() && split_offsets.y > split_offsets.x + 1e-3 && split_offsets.y < max_split - 1e-3;
+	bool four_cascades = !ange_uses_short_shadow_atlas() && split_offsets.y > split_offsets.x + 1e-3 && split_offsets.y < max_split - 1e-3;
 	bool sdsm = four_cascades && ange_sdsm_active();
 	if (sdsm) {
 		// Packed pixel rectangles stay exact when multiple suns share one atlas.
@@ -323,7 +332,7 @@ float ange_eval_directional_pssm_shadow(uint i, vec3 vertex, vec3 bias_normal, f
 		cascade_z_range = directional_lights.data[i].shadow_z_range.x;
 		split_end = split_offsets.x;
 		cascade = 0u;
-	} else if (sc_at_most_two_shadow_cascades() || depth_z < split_offsets.y) {
+	} else if (ange_uses_short_shadow_atlas() || depth_z < split_offsets.y) {
 		vec4 v = vec4(vertex, 1.0);
 		ANGE_PSSM_BIAS(v, 1)
 		pssm_coord = (directional_lights.data[i].shadow_matrix2 * v).xyz;
@@ -395,7 +404,7 @@ float ange_eval_directional_pssm_shadow(uint i, vec3 vertex, vec3 bias_normal, f
 				break;
 			}
 			vec4 v = vec4(vertex, 1.0);
-			if (sc_at_most_two_shadow_cascades() || cascade == 0u) {
+			if (ange_uses_short_shadow_atlas() || cascade == 0u) {
 				ANGE_PSSM_BIAS(v, 1)
 				cur_coord = (directional_lights.data[i].shadow_matrix2 * v).xyz;
 				cur_uv_scale = directional_lights.data[i].uv_scale2;
@@ -418,6 +427,9 @@ float ange_eval_directional_pssm_shadow(uint i, vec3 vertex, vec3 bias_normal, f
 	}
 
 #undef ANGE_PSSM_BIAS
+#ifndef TILE_PASS_DIR
+#undef ange_uses_short_shadow_atlas
+#endif
 
 	// Exact distance fade parity with RenderForwardMobile (smoothstep on negative view-space vertex.z):
 	shadow = mix(shadow, 1.0, smoothstep(directional_lights.data[i].fade_from, directional_lights.data[i].fade_to, vertex.z));

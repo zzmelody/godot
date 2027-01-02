@@ -60,6 +60,75 @@
 #include "modules/texture_streaming/texture_streaming.h"
 #endif
 
+#if defined(__ANDROID__)
+#include <android/trace.h>
+#include <cstdio>
+namespace {
+// QA only. Query completed frame slots. No GPU sync or timestamps inside the tile pass.
+struct RRAtlasTrace {
+ RD *rd;
+ bool active = false;
+ bool original = false;
+ unsigned slot = 0;
+ unsigned queued = 0;
+ unsigned issued = 0;
+ unsigned variant = ~0u;
+ unsigned signature = 0;
+ unsigned features = 0;
+ unsigned layout = 0;
+ unsigned spec0 = 0;
+ unsigned spec1 = 0;
+ explicit RRAtlasTrace(RD *p_rd, bool disabled) : rd(p_rd) {
+  if (disabled || !ATrace_isEnabled()) {
+   return;
+  }
+  static thread_local uint64_t last_slot = ~uint64_t(0);
+  static thread_local unsigned serial = 0;
+  const uint64_t frame = rd->get_captured_timestamps_frame();
+  if (frame != last_slot) {
+   last_slot = frame;
+   const unsigned count = rd->get_captured_timestamps_count();
+   for (unsigned i = 0; i < count; ++i) {
+    const String name = rd->get_captured_timestamp_name(i);
+    if (!name.begins_with("D26S/")) {
+     continue;
+    }
+    char label[124];
+    int n = std::snprintf(label, sizeof(label), "D26S %llu %u %llu %llu %s",
+       static_cast<unsigned long long>(frame), i,
+       static_cast<unsigned long long>(rd->get_captured_timestamp_gpu_time(i)),
+       static_cast<unsigned long long>(rd->get_captured_timestamp_cpu_time(i)),
+       name.utf8().get_data());
+    if (n > 0 && static_cast<size_t>(n) < sizeof(label)) {
+     ATrace_beginSection(label);
+     ATrace_endSection();
+    }
+   }
+  }
+  active = true;
+  slot = serial++;
+  original = ((0xf00f0ff0u >> (slot & 31u)) & 1u) == 0u;
+  ATrace_beginSection(original ? "D26SIssueA" : "D26SIssueB");
+  ATrace_endSection();
+  char start[32];
+  std::snprintf(start, sizeof(start), "D26S/%c/%u", original ? 'A' : 'B', slot);
+  rd->capture_timestamp(start);
+ }
+ void finish() const {
+  if (active) {
+   char meta[100];
+   std::snprintf(meta, sizeof(meta), "Atlas26 %u %u %u %u %u %u", slot, variant, features, spec0, spec1, layout);
+   ATrace_beginSection(meta);
+   ATrace_endSection();
+   char end[64];
+   std::snprintf(end, sizeof(end), "D26S/E/%u/%u/%u/%u/%08x", slot, queued, issued, variant, signature);
+   rd->capture_timestamp(end);
+  }
+ }
+};
+} // namespace
+#endif
+
 using namespace RendererSceneRenderImplementation;
 
 RendererRD::ForwardID RenderAngeUnified::ForwardIDStorageUnified::allocate_forward_id(RendererRD::ForwardIDType p_type) {
@@ -2473,6 +2542,9 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 		if (profile) {
 			RD::get_singleton()->capture_timestamp(String(pass_profile) + "/begin");
 		}
+#if defined(__ANDROID__)
+		RRAtlasTrace rr26(RD::get_singleton(), profile || is_reflection_probe || measure_water || RSG::utilities->capturing_timestamps);
+#endif
 		uint32_t fog_subpass_mode = TILE_FOG_SUBPASS_NONE;
 		if (tile_fog_mode == AngeGpuDriverQuirks::TILE_FOG_METAL_FBFETCH) {
 			fog_subpass_mode = TILE_FOG_SUBPASS_METAL_FBFETCH;
@@ -2815,6 +2887,22 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 				p_key.spec_packed_0 = p_spec.packed_0;
 				p_key.spec_packed_1 = p_spec.packed_1;
 				p_key.spec_packed_2 = p_spec.packed_2;
+#if defined(__ANDROID__)
+				if (rr26.active && p_key.variant >= TILE_SHADER_DIR_FIRST && p_key.variant < TILE_SHADER_FOG) {
+					rr26.variant = p_key.variant;
+					rr26.features = p_key.view_features;
+					rr26.layout = p_key.short_shadow_atlas;
+					rr26.signature = TilePipelineKey::hash(p_key);
+					rr26.spec0 = p_spec.packed_0;
+					rr26.spec1 = p_spec.packed_1;
+					if (p_key.short_shadow_atlas) {
+						++rr26.queued;
+						if (rr26.original) {
+							p_key.short_shadow_atlas = false;
+						}
+					}
+				}
+#endif
 				tile_draws.push_back(p_key);
 			};
 
@@ -2880,6 +2968,11 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 						dir_spec.directional_soft_shadow_samples = base_spec.directional_soft_shadow_samples;
 						dir_spec.directional_penumbra_shadow_samples = base_spec.directional_penumbra_shadow_samples;
 						dir_spec.luminance_multiplier = base_spec.luminance_multiplier;
+						// The split pass historically leaves at_most_two_shadow_cascades clear.
+						// That bit also changes PCF sampling, so specialize only the atlas layout.
+						if ((dir_key.view_features & TILE_DIRECTIONAL_SHADOWS) && base_spec.at_most_two_shadow_cascades) {
+							dir_key.short_shadow_atlas = true;
+						}
 						queue_tile(dir_key, dir_spec);
 					}
 				} else {
@@ -3088,6 +3181,11 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 					rd->draw_list_enable_scissor(draw_list, zbin_light_grid.get_light_pixel_rect());
 				}
 				rd->draw_list_draw(draw_list, false, 1u, 3u);
+#if defined(__ANDROID__)
+				if (rr26.active && rr26.queued && rr26.variant == p_key.variant && p_key.short_shadow_atlas != rr26.original) {
+					++rr26.issued;
+				}
+#endif
 				if (scissor) {
 					rd->draw_list_disable_scissor(draw_list);
 				}
@@ -3118,6 +3216,9 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 			rb->get_flora_subpass_vis_callback().call(int64_t(draw_list), int64_t(main_fb_fmt), int64_t(RD::get_singleton()->draw_list_get_current_pass()), p_render_data);
 			RD::get_singleton()->draw_command_end_label();
 			RD::get_singleton()->draw_list_end();
+#if defined(__ANDROID__)
+			rr26.finish();
+#endif
 			if (profile) {
 				RD::get_singleton()->capture_timestamp(String(pass_profile) + "/end");
 			}
@@ -3242,6 +3343,9 @@ void RenderAngeUnified::_render_scene(RenderDataRD *p_render_data, const Color &
 			if (!separate_transparents) {
 				dispatch_late_particle_collision_phase(RD::get_singleton(), p_render_data, is_reflection_probe, false);
 			}
+#if defined(__ANDROID__)
+			rr26.finish();
+#endif
 			if (profile) {
 				RD::get_singleton()->capture_timestamp(String(pass_profile) + "/end");
 			}
