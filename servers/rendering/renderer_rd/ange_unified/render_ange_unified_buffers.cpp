@@ -846,13 +846,6 @@ void RenderAngeUnified::_compile_tile_pipeline(TilePipelineJob p_job) {
 	sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_INT;
 	sc.int_value = p_key.view_features;
 	specs.push_back(sc);
-	if (directional) {
-		sc = {};
-		sc.constant_id = 8;
-		sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_BOOL;
-		sc.bool_value = p_key.short_shadow_atlas;
-		specs.push_back(sc);
-	}
 
 	RD::PipelineDepthStencilState depth_stencil;
 	// Full-screen triangle emits z = 0.0 (Reversed-Z sky clear = 0.0, opaque geometry > 0.0).

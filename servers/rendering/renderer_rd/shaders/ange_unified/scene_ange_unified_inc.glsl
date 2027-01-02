@@ -551,10 +551,6 @@ const uint TILE_CAMERA_WATER_SUBMERGED = 1u << 24;
 const uint TILE_ORTHO_CAMERA = 1u << 25;
 const uint TILE_FOG_DEBUG = 1u << 26;
 layout(constant_id = 4) const uint tile_view_features = 0x7FFE2Fu;
-#ifdef TILE_PASS_DIR
-// All 32 tile_view_features bits are assigned. Keep layout independent of color and PCF.
-layout(constant_id = 8) const bool tile_short_shadow_atlas = false;
-#endif
 
 bool ange_lighting_disabled(uint mask) {
 	return ((tile_view_features & TILE_NO_DEBUG_DISABLED) == 0u) && ((uint(ange_unified.gi_cascade_scroll_offset[0].z) & mask) == mask);
