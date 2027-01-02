@@ -4846,7 +4846,10 @@ void RenderAngeUnified::_ensure_tile_lighting_shader() {
 			tile_variants.write[TILE_SHADER_INDIRECT_FIRST + v] = ShaderRD::VariantDefine(int(TILE_SHADER_INDIRECT_FIRST + v), indirect_def, false);
 			tile_variants.write[TILE_SHADER_INDIRECT_MRT_FIRST + v] = ShaderRD::VariantDefine(int(TILE_SHADER_INDIRECT_MRT_FIRST + v), indirect_def + "#define EXPORT_NORMAL_ROUGHNESS\n", false);
 			if (v < 2u) {
-				const String dir_def = fp16_def + "\n#define TILE_PASS_BASE\n#define TILE_PASS_DIR\n" + extended;
+				String dir_def = fp16_def + "\n#define TILE_PASS_BASE\n#define TILE_PASS_DIR\n" + extended;
+				if (driver_quirks.prefer_single_directional_exit) {
+					dir_def += "\n#define TILE_SINGLE_DIRECTIONAL_EXIT\n";
+				}
 				tile_variants.write[TILE_SHADER_DIR_FIRST + v] = ShaderRD::VariantDefine(int(TILE_SHADER_DIR_FIRST + v), dir_def, false);
 				tile_variants.write[TILE_SHADER_DIR_MRT_FIRST + v] = ShaderRD::VariantDefine(int(TILE_SHADER_DIR_MRT_FIRST + v), dir_def + "#define TILE_LOCAL_MRT\n", false);
 			}

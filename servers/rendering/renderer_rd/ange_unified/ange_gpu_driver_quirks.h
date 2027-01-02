@@ -56,6 +56,9 @@ struct AngeGpuDriverQuirks {
 	// Semantic capability / workaround flags:
 	// Adreno 730/740 qglc SPIR-V size cliff on monolithic lighting uber-shaders.
 	bool prefer_compact_tile_variants = false;
+	// Keep the generic loop unless the single-light specialization has been
+	// verified on this GPU. This path darkens lit surfaces on Adreno 730.
+	bool prefer_single_directional_exit = false;
 	// Adreno 740 fails to link layout(depth_less) raymarch fragment shaders (VkResult -13).
 	bool avoid_frag_depth_less_raymarch = false;
 	// Mali-G615 MC6 Vulkan CSF loses queue on 1x/unsupported-2x dense Flora depth targets.
@@ -111,6 +114,7 @@ struct AngeGpuDriverQuirks {
 		is_imgtec = is_vulkan && (vendor_name.contains("Imagination") || vendor_name.contains("ImgTec") || device_name.contains("PowerVR"));
 
 		prefer_compact_tile_variants = is_adreno || is_metal || is_imgtec;
+		prefer_single_directional_exit = is_adreno_740;
 		avoid_frag_depth_less_raymarch = is_adreno_740;
 		avoid_mali_g615_single_sample_flora = is_mali_g615;
 		conservative_shader_cache = is_imgtec;
